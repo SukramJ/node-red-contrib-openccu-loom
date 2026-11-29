@@ -3,6 +3,22 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A daemon restart is no longer taken for a gap-free resume.** The daemon's
+  sequence numbers restart with it (openccu-loom 0.110.0, API 19.2.0). After a
+  reconnect the event stream resumed on the stored sequence number alone, so a
+  restarted daemon that had already published past it replayed its new run
+  and confirmed with `replay_done`; the events of the restart gap were lost
+  without notice. The subscribe now also sends the daemon run the sequence
+  number was read in (`since_epoch`), and a restarted daemon answers
+  `replay_lost`, which the `events` node already reports.
+- **The daemon's `hello` frame no longer reaches the `events` node.** Every
+  connection to a daemon from 0.110.0 on opens with it; it was handed to the
+  event subscribers like an event. With an older daemon nothing changes.
+
 ## [0.11.0] - 2026-11-26
 
 Tracks the daemon's API 18.0.0 (openccu-loom 0.108.0), up from 17.0.0.
