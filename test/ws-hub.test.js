@@ -118,3 +118,79 @@ describe("WsHub.call", function () {
     });
   });
 });
+
+// The daemon's resume contract with the lifetime epoch (openccu-loom wsapi
+// 2.2, API 19.2.0): every connection opens with {op:"hello", epoch}; a
+// subscribe that resumes names the epoch its cursor was read under.
+describe("WsHub resume across daemon lifetimes", function () {
+  this.timeout(15000);
+
+  it("never hands hello to subscribers and sends the cursor's epoch on resume", async function () {
+    const connections = [];
+    const wss = await new Promise((resolve) => {
+      const s = new WebSocketServer({ port: 0, host: "127.0.0.1" }, () => resolve(s));
+    });
+    // Connection 1 is lifetime A; connections 2 and 3 are lifetime B, the
+    // daemon after a restart. Each records the subscribe frames it receives.
+    const epochs = ["A", "B", "B"];
+    wss.on("connection", (socket) => {
+      const conn = { socket, subscribes: [] };
+      const epoch = epochs[connections.length];
+      connections.push(conn);
+      socket.send(JSON.stringify({ op: "hello", epoch }));
+      socket.on("message", (raw) => {
+        const frame = JSON.parse(raw.toString());
+        if (frame.op === "subscribe") conn.subscribes.push(frame);
+      });
+    });
+    const waitFor = async (pred, what) => {
+      for (let i = 0; i < 100; i++) {
+        if (pred()) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error(`timed out waiting for ${what}`);
+    };
+
+    const server = serverConfig(wss.address().port, "epoch-test");
+    const hub = getHub(server);
+    const received = [];
+    hub.onEvent((frame) => received.push(frame));
+    hub.addRef();
+    try {
+      await waitOpen(hub);
+      hub.registerTopics("owner", ["*"]);
+      await waitFor(() => connections[0] && connections[0].subscribes.length > 0, "first subscribe");
+      assert.strictEqual(connections[0].subscribes[0].since, undefined);
+
+      connections[0].socket.send(JSON.stringify({ seq: 7, topic: "device.value", payload: {} }));
+      await waitFor(() => received.some((f) => f.seq === 7), "event 7");
+      connections[0].socket.close();
+
+      // Lifetime B: the cursor still belongs to A, and the daemon answers the
+      // foreign epoch with replay_lost carrying its own.
+      await waitFor(() => connections[1] && connections[1].subscribes.length > 0, "resume subscribe");
+      const resume = connections[1].subscribes[0];
+      assert.strictEqual(resume.since, 7);
+      assert.strictEqual(resume.since_epoch, "A");
+      connections[1].socket.send(JSON.stringify({ op: "replay_lost", oldest_seq: 1, epoch: "B" }));
+      connections[1].socket.send(JSON.stringify({ seq: 3, topic: "device.value", payload: {} }));
+      await waitFor(() => received.some((f) => f.seq === 3), "event 3");
+      connections[1].socket.close();
+
+      await waitFor(() => connections[2] && connections[2].subscribes.length > 0, "second resume subscribe");
+      const again = connections[2].subscribes[0];
+      assert.strictEqual(again.since, 3);
+      assert.strictEqual(again.since_epoch, "B");
+
+      assert.deepStrictEqual(
+        received.filter((f) => f.op === "hello"),
+        [],
+        "hello reached a subscriber",
+      );
+    } finally {
+      releaseHub(server);
+      await new Promise((r) => wss.close(r));
+    }
+  });
+});
+
