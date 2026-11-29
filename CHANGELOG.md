@@ -3,7 +3,21 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.12.0] - 2026-11-29
+
+Tracks the daemon's API 19.2.1 (openccu-loom 0.111.0), up from 18.0.0.
+
+### Changed
+
+- **`SUPPORTED_API_MAJOR` raised 18 -> 19 and the vendored spec refreshed to
+  the v0.111.0 tag.** API 19.0.0 retyped only the route list of
+  `GET /ui/editor-component`, which this package does not call. On the routes
+  it does call, API 19 adds two optional inputs on every `/devices/{addr}…`
+  route — `?central=` to bind the address to one CCU, the `X-On-Behalf-Of`
+  header for the change log — and the field `released` on device reads
+  (`/devices`, `/devices/{addr}`, `/snapshot`). No route, required parameter
+  or WebSocket command this package uses was removed or changed. Against a
+  current daemon the server node no longer warns about an unsupported API.
 
 ### Fixed
 
