@@ -3,6 +3,23 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+Tracks the daemon's API 20.0.0, up from 19.2.1.
+
+### Changed
+
+- **`SUPPORTED_API_MAJOR` raised 19 -> 20 and the vendored spec refreshed.**
+  API 20.0.0 removes eleven values of the `RecoveryStage` enum (the stages
+  of the daemon's former recovery pipeline; `idle`, `readiness`, `probe`,
+  `cooldown`, `register` and `after_reconnect` remain). They appear only in
+  the recovery events of the event-bus tap (`GET /diagnostics/eventbus/tap`),
+  which no node of this package reads; a flow that reads the tap through the
+  generic `openccu-loom-api` node sees only the remaining six. `openapi.yaml` and `wsapi.json` differ from 19.2.1 only in the
+  version. No route, parameter, field or WebSocket command this package
+  uses changed. Against a daemon with API 20 the server node no longer
+  warns about an unsupported API; against an API 19 daemon it now does.
+
 ## [0.12.0] - 2026-11-29
 
 Tracks the daemon's API 19.2.1 (openccu-loom 0.111.0), up from 18.0.0.
