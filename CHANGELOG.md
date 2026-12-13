@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-13
+
+### Changed
+
+- Dependency updates: mocha 12.0.3, undici 8.14.1, ws 8.23.2; node-red (dev) 5.0.10.
+
 ## [0.13.0] - 2026-12-06
 
 Tracks the daemon's API 20.4.0 (openccu-loom 0.112.1), up from 19.2.1.
