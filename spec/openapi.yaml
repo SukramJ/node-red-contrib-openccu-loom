@@ -1,7 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 The openccu-loom Authors. Portions derived from Home Assistant, Copyright The Home Assistant Authors, Apache-2.0.
+
 openapi: 3.1.0
 info:
   title: openccu-loom REST API
-  version: 20.4.0
+  version: 21.19.0
   description: |
     North-bound REST + WebSocket surface of the openccu-loom daemon.
     Errors follow RFC 9457 problem+json.
@@ -87,11 +90,13 @@ paths:
                 type: object
                 description: CycloneDX 1.6 document; shape governed by the CycloneDX spec, not this contract.
                 additionalProperties: true
+        "304": { description: The copy named by If-None-Match is current. }
         "404":
           description: This build was produced without an SBOM.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "500": { $ref: "#/components/responses/InternalError" }
 
   /pairing:
     post:
@@ -111,6 +116,23 @@ paths:
         an administrator types it in the tokens panel to approve.
         Local-network callers only; the request expires after five
         minutes. Nothing becomes a credential without the typed code.
+
+        An app has one pending request per address: a second ask is
+        refused until the first is decided, withdrawn or expired, and
+        costs nothing of the hourly budget. At most three requests of
+        one address and five in all are pending, and an address may
+        start ten an hour. For these two counts an IPv6 /64 is one
+        address; the mute after a rejection and the one request per app
+        go by the full address.
+
+        The client has to reveal its nonce within 30 s, or the request
+        ends as expired; the first poll right after this answer does it.
+        `expires_in` holds for a revealed request.
+
+        The asking side is a program: a request with an `Origin` header
+        is refused, whatever the CORS settings allow.
+
+        The answer is never replayed for an `Idempotency-Key`.
       requestBody:
         required: true
         content:
@@ -123,17 +145,35 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PairingAnswer" }
         "400":
-          description: Invalid ask (role, commit, field shapes).
+          description: Invalid ask — malformed JSON, an unknown field, or an app, role or commit of the wrong shape.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "403":
-          description: Caller is not on a local network (`pairing_not_local`).
+          description: Caller is not on a local network (`pairing_not_local`), or the request carries an `Origin` header (`forbidden`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413":
+          description: The body exceeds 16 KiB.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "415":
+          description: The body is not declared as `application/json`. A browser cannot send that type across sites without a preflight.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429":
-          description: Protocol limits (`rate_limited`) — pending cap, per-hour cap, or a recent rejection's mute.
+          description: |
+            `rate_limited`. Either a protocol limit — this app already has
+            a pending request, the pending caps, the hourly cap, or the
+            mute after a rejection — or, with a `Retry-After` header, the
+            per-address limiter shared with the login.
+          headers:
+            Retry-After:
+              description: Seconds to wait; set by the shared limiter only.
+              schema: { type: integer }
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -162,6 +202,16 @@ paths:
         once — the request is gone afterwards, and a plain re-poll
         answers 404. Polling faster than the announced interval without
         waiting answers 429 `pairing_slow_down`.
+
+        One poll per request waits: a later poll makes an earlier one
+        answer `pending` at once. A decided request stays readable until
+        the expiry announced to the client, and for at least one minute.
+        A token not fetched by then is revoked. A request whose nonce is
+        not revealed within 30 s is `expired`.
+
+        The answer that carries the token is sent once. When the
+        connection dies under it, the token stays valid although nobody
+        has it: remove it in the tokens panel and ask again.
       parameters:
         - name: client_nonce
           in: query
@@ -170,13 +220,19 @@ paths:
         - name: wait
           in: query
           required: false
-          schema: { type: integer }
+          description: Seconds to wait for a change; more than 30 counts as 30.
+          schema: { type: integer, minimum: 0 }
       responses:
         "200":
           description: The current state; the token exactly once on approval.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PairingResult" }
+        "400":
+          description: "`client_nonce` is no hex of at least 16 bytes or does not match the commitment, or `wait` is no count of seconds. The request stays pending. A poll without `wait` that is refused for its nonce still counts for the poll interval."
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "401":
           description: Not this request's poll secret.
           content:
@@ -192,12 +248,19 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: Pairing is switched off (`pairing_off`).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
     delete:
       operationId: withdrawPairing
       tags: [auth]
       summary: Withdraw the pairing request
       security: []
-      description: The asking client gives up, authenticated by its poll secret.
+      description: |
+        The asking client gives up, authenticated by its poll secret. A
+        token approved but not fetched yet is revoked.
       responses:
         "204": { description: Withdrawn. }
         "401":
@@ -207,6 +270,11 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "404":
           description: Unknown request.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: Pairing is switched off (`pairing_off`).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -247,6 +315,11 @@ paths:
         code rejects the request and mutes its (address, app) pair for
         ten minutes, because a mismatch means the administrator compared
         against a different request than the one asking.
+
+        When the token cannot be created, the answer is 500 and the
+        request is still pending, unless it expired meanwhile. When the
+        client withdrew meanwhile, the new token is revoked and the
+        answer is 404.
       parameters:
         - name: id
           in: path
@@ -259,6 +332,11 @@ paths:
             schema: { $ref: "#/components/schemas/PairingApproveRequest" }
       responses:
         "204": { description: Approved — the client's next poll carries its token. }
+        "400":
+          description: Malformed JSON or no code. The request stays pending.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "404":
           description: Unknown or no-longer-pending request.
           content:
@@ -266,6 +344,16 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: Wrong code (request now rejected), or the client has not revealed its half yet.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413":
+          description: The body exceeds the accepted size.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "500":
+          description: The token could not be created, or one nobody will fetch could not be revoked; the title says which.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -343,6 +431,11 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "404":
           description: No active warning with this id.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "413":
+          description: The body exceeds 1 MiB.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -829,7 +922,7 @@ paths:
     get:
       operationId: getChannelFlags
       tags: [devices]
-      summary: Get the operator per-channel overrides (G12)
+      summary: Get the operator per-channel overrides
       parameters:
         - $ref: "#/components/parameters/Address"
         - $ref: "#/components/parameters/ChannelNo"
@@ -844,7 +937,7 @@ paths:
     put:
       operationId: putChannelFlags
       tags: [devices]
-      summary: Set the operator per-channel overrides (G12)
+      summary: Set the operator per-channel overrides
       description: |
         Hide the channel from the operation surfaces (data-point list, MQTT,
         Matter) and/or lock it against control writes. An absent field keeps
@@ -1449,6 +1542,11 @@ paths:
           in: path
           required: true
           schema: { type: string }
+        - name: central
+          in: query
+          required: false
+          schema: { type: string }
+          description: Scope to one central (required when several centrals are configured).
         - $ref: "#/components/parameters/IdempotencyKey"
       requestBody:
         required: false
@@ -1597,6 +1695,13 @@ paths:
         in: path
         required: true
         schema: { type: string }
+      - name: central
+        in: query
+        required: false
+        schema: { type: string }
+        description: |
+          Scope to one central. A read needs it when several centrals hold
+          the name, a write whenever several centrals are configured.
     get:
       operationId: getSysvar
       tags: [hub]
@@ -1606,8 +1711,10 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SysvarSummary" }
+        "400": { $ref: "#/components/responses/BadRequest" }
         "404":
           $ref: "#/components/responses/NotFound"
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
     put:
       operationId: putSysvar
       summary: Set the sysvar runtime value. Idempotent — body carries {value} only.
@@ -1698,7 +1805,8 @@ paths:
         program registry (localized name, canonical unique id, internal
         flag, observed active state) when known. Consumed as a warning in
         the SPA's delete-confirmation. 503 when no CCU-side reader is
-        wired; 400 when the sysvar name is ambiguous across CCUs.
+        wired; 400 when the name is ambiguous across CCUs or
+        `central` is unknown.
       parameters:
         - name: name
           in: path
@@ -1768,7 +1876,10 @@ paths:
       description: |
         Per-interface install-mode state. One entry per install-mode data
         point; external clients mirror the reference stack's per-interface
-        install-mode sensor and button from it.
+        install-mode sensor and button from it. Only interfaces with a
+        pairing window are listed (`pairing: window` in `GET /interfaces`);
+        the devices of BidCos-Wired are found with
+        `POST /install-mode/search`.
       responses:
         "200":
           description: OK
@@ -1781,6 +1892,10 @@ paths:
     post:
       operationId: setInstallModeInterface
       tags: [hub]
+      description: |
+        Opens or closes the pairing window of one interface. An interface
+        without a pairing window answers 422: the devices of BidCos-Wired
+        are found with `POST /install-mode/search`.
       security:
         - basicAuth: []
         - bearerAuth: []
@@ -1934,6 +2049,19 @@ paths:
           description: Accepted
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "413":
+          description: The body exceeds 1 MiB.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: |
+            The central does not offer the install (`feature_unavailable`):
+            only OpenCCU ships the update script, and on the Home Assistant
+            app the Supervisor installs updates.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "502": { $ref: "#/components/responses/BadGateway" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
@@ -2076,6 +2204,36 @@ paths:
               schema:
                 $ref: "#/components/schemas/ListSystemCCUResponse"
 
+  /system/feature-catalog:
+    get:
+      operationId: getFeatureCatalog
+      summary: The feature catalog of every system variant
+      description: |
+        The curated feature catalog the daemon ships (go-openccu-data's
+        `feature_catalog.json`): per feature key its group, its default
+        delivery (`push`, `poll`, `hybrid`, `on_demand`), its names in
+        English and German and, per system variant and access path
+        (`<variant>/<path>`, paths `direct` and `loom`), whether the variant
+        offers it and what a conditional offer requires. The keys are the
+        ones `GET /system/ccu` reports as `features`, and an entry's
+        `variant` names its own column, so a client can set a central's
+        own state beside what another variant would add. Static data with
+        nothing installation-specific; any signed-in role reads it.
+      tags: [core]
+      responses:
+        "200":
+          description: The feature catalog
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeatureCatalog"
+        "500":
+          description: The shipped catalog does not decode
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+
   /system/ccu/{central}/reboot:
     post:
       operationId: rebootSystemCCU
@@ -2104,8 +2262,14 @@ paths:
       responses:
         "202":
           description: Reboot triggered
+        "400": { $ref: "#/components/responses/BadRequest" }
         "404":
           $ref: "#/components/responses/NotFound"
+        "422":
+          description: The system cannot be rebooted by the daemon.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "502": { $ref: "#/components/responses/BadGateway" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
@@ -2300,7 +2464,7 @@ paths:
         SystemStatusChangedEvents observed on the central event bus.
         Each entry carries the per-component health snapshot at the
         moment the event fired (central state, connection state,
-        degraded interfaces, freeform issues). The endpoint returns
+        degraded interfaces). The endpoint returns
         a 200 with an empty array when no events have been buffered
         yet — the buffer is wired only when a SystemStatusBuffer is
         installed in the REST router.
@@ -2357,10 +2521,14 @@ paths:
           required: false
           schema: { type: boolean }
           description: |
-            Tokenise operator-assigned names (device / channel /
-            sub-device / sysvar / room / function labels and program
-            descriptions) with stable non-identifying hashes. Addresses
-            and values stay intact. `anonymise` is accepted as an alias.
+            Tokenise what an operator typed — the names of devices,
+            channels, sub-devices, programs, sysvars, rooms and
+            functions, taxonomy nodes, composed data-point names, sysvar
+            state labels, text values — and the host of an interface
+            with stable non-identifying hashes. Program and sysvar
+            descriptions and the program rule summaries are blanked.
+            Addresses, central names, numeric and enum values stay
+            intact. `anonymise` is accepted as an alias.
         - name: central
           in: query
           required: false
@@ -2927,7 +3095,14 @@ paths:
   /devices/refresh:
     post:
       operationId: refreshDevices
-      summary: Force CCU re-pull on every backend
+      summary: Re-read the device list of every CCU
+      description: |
+        Reads the device list and the names of every interface again and
+        adds the devices the daemon does not hold yet. With
+        `delay_new_device_creation` on, a new device is not added but waits
+        for acceptance; a device the CCU no longer lists stays.
+        502 when an interface did not answer; the others are refreshed all
+        the same.
       tags: [devices]
       security:
         - basicAuth: []
@@ -2935,7 +3110,7 @@ paths:
         - openIdConnect: [operator]
       responses:
         "202":
-          description: Refresh dispatched
+          description: Refresh done
         "502": { $ref: "#/components/responses/BadGateway" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /devices/{addr}/reload:
@@ -3511,7 +3686,9 @@ paths:
       description: |
         Opens install mode bound to a single device address (serial),
         mirroring the CCU WebUI's serial-targeted teach-in. The owning
-        backend is resolved by address.
+        backend is resolved by address. A device on an interface without a
+        pairing window answers 422, BidCos-Wired included, whose devices
+        are found with `POST /install-mode/search`.
       tags: [devices]
       security:
         - basicAuth: []
@@ -3530,6 +3707,11 @@ paths:
           description: Pairing window opened
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "422":
+          description: The device's interface has no install mode.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "502": { $ref: "#/components/responses/BadGateway" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /devices/{addr}/channels/{no}/paramsets/{key}/determine:
@@ -3538,16 +3720,21 @@ paths:
       - $ref: "#/components/parameters/OnBehalfOf"
     post:
       operationId: determineParameter
-      summary: Read one parameter's live value from the device
+      summary: Have the device establish one parameter itself
       description: |
-        Reads ("determines") the current value of a single parameter straight
-        from the device via the CCU's determineParameter operation — the MASTER
-        editor's "Determine" button. This is a read (no edit-lock token
-        required), but it triggers a device round-trip, so the parameter is
-        named in the request body. The {key} path segment scopes the request to
+        Has the device establish ("determine") a single parameter itself via
+        the CCU's determineParameter operation — the MASTER editor's
+        "Determine" button, for example the load calibration of a dimmer. This
+        starts a run on the device, so it needs the operator role, like a
+        paramset write. It sends no value, so no edit-lock token is required.
+        The {key} path segment scopes the request to
         the paramset being edited; the CCU auto-selects the paramset on the
         wire. Shares the backend path with the WS `paramset.determine` command.
       tags: [paramsets]
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+        - openIdConnect: [operator]
       parameters:
         - { in: path, name: addr, required: true, schema: { type: string } }
         - { in: path, name: no, required: true, schema: { type: integer } }
@@ -3560,7 +3747,9 @@ paths:
               $ref: "#/components/schemas/DetermineParameterRequest"
       responses:
         "200":
-          description: The value the device reported for the parameter.
+          description: |
+            The run was started. The body carries the value the CCU answered
+            with, if any.
           content:
             application/json:
               schema:
@@ -3712,6 +3901,11 @@ paths:
           description: Import applied successfully
         "400":
           $ref: "#/components/responses/BadRequest"
+        "413":
+          description: The body exceeds 1 MiB.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "423":
           $ref: "#/components/responses/Locked"
         "500":
@@ -4748,6 +4942,13 @@ paths:
   /programs/{id}:
     parameters:
       - { in: path, name: id, required: true, schema: { type: string } }
+      - name: central
+        in: query
+        required: false
+        schema: { type: string }
+        description: |
+          Scope to one central. A read needs it when several centrals hold
+          the id, a write whenever several centrals are configured.
     get:
       operationId: getProgram
       summary: Fetch a single program by id
@@ -4794,8 +4995,6 @@ paths:
         - basicAuth: []
         - bearerAuth: []
         - openIdConnect: [admin]
-      parameters:
-        - { in: query, name: central, schema: { type: string } }
       responses:
         "204": { description: Deleted }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -5478,6 +5677,10 @@ paths:
     get:
       operationId: listIncidents
       summary: Diagnostic incidents
+      description: |
+        The incident timeline (ADR 0098): one row per diagnosis that
+        opened (`diagnosis_opened`) or cleared (`diagnosis_cleared`), with
+        its `code` and the `report_id` of the report that proves it.
       tags: [diagnostics]
       parameters:
         - in: query
@@ -5520,8 +5723,7 @@ paths:
       summary: Clear every stored incident across every registered central (admin)
       description: |
         Removes all rows from the incident store for every registered
-        central. Mirrors the WS `incidents.clear` command — both share
-        the same domain call (`adapter.IncidentsStoreReader.ClearIncidents`).
+        central. Open diagnoses stay open; only their timeline rows go.
       tags: [diagnostics]
       security:
         - basicAuth: []
@@ -5532,6 +5734,154 @@ paths:
           description: Incidents cleared
         "500": { $ref: "#/components/responses/InternalError" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /diagnoses:
+    get:
+      operationId: listDiagnoses
+      summary: Open diagnoses of every central (ADR 0098)
+      description: |
+        The open set of diagnoses: conditions keyed by (central, kind, scope),
+        each with one primary code from the shared diagnosis catalogue. The
+        first kind is `ccu-reachability`. A diagnosis carries no text; a
+        client renders the code through the catalogue and falls back along
+        `parent` to the nearest code it knows.
+
+        This is the snapshot a client reconciles against. The
+        `diagnosis.changed` WebSocket broadcast signals each change; there is
+        no WebSocket list command.
+      tags: [diagnostics]
+      parameters:
+        - in: query
+          name: central
+          schema: { type: string }
+          description: Only return the named central's diagnoses.
+      responses:
+        "200":
+          description: The open diagnoses, by central name, then key.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagnosisList" }
+  /diagnostic-reports:
+    get:
+      operationId: listCCUReports
+      summary: Kept CCU diagnostic reports, newest first (ADR 0098, 21.8.0)
+      description: |
+        The heads of the CCU diagnostic reports the daemon keeps (schema
+        `openccu-loom.report/v1`). A report is an immutable record of one
+        rolling window of a central that proves a diagnosis: it is cut
+        when a diagnosis opens (`trigger` `offline`, or `start` before the
+        central's first registration), cut again compact when the
+        diagnosis clears (`recovered`), and on demand. The daemon keeps
+        the newest 20 per (central, kind, scope); the report behind an open
+        diagnosis is pinned and survives that. Matter reports are
+        `GET /node/diagnostic-reports`.
+      tags: [diagnostics]
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+        - openIdConnect: [admin]
+      parameters:
+        - in: query
+          name: central
+          schema: { type: string }
+          description: Only the reports of this central.
+        - in: query
+          name: kind
+          schema: { type: string }
+          description: Only the reports of this kind (`ccu-reachability`).
+        - in: query
+          name: code
+          schema: { type: string }
+          description: Only the reports whose diagnosis has this code.
+      responses:
+        "200":
+          description: The report heads.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CCUReportList" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      operationId: cutCCUReport
+      summary: Cut a CCU diagnostic report now (21.8.0; kind `command` 21.10.0)
+      description: |
+        Cuts a report on demand, keeps it and answers its full variant; it
+        pins nothing. Kind `ccu-reachability` (the default) reports the
+        central's rolling record (of one interface when `interface_id` is
+        set) and proves the open diagnosis of that scope, if one holds.
+        Kind `command` (21.10.0) reports every write to the device or
+        channel at `address` within `window_seconds`: the surface it came
+        from, the CCU's answer, whether an event confirmed it and the
+        device's flags; its diagnosis is the catalogue code of the newest
+        write that raised one. 400 for an unknown kind, a command cut
+        without an address or a window out of range; 404 for a central or
+        interface the daemon does not run.
+      tags: [diagnostics]
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+        - openIdConnect: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CCUReportCutRequest" }
+      responses:
+        "200":
+          description: The report, full variant.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CCUReport" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /diagnostic-reports/{report}:
+    parameters:
+      - in: path
+        name: report
+        required: true
+        schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
+        description: The report's id as the list names it.
+    get:
+      operationId: getCCUReport
+      summary: One CCU diagnostic report, as JSON or Markdown, full or public (21.8.0)
+      description: |
+        `variant=public` (the default) replaces every identifier by a
+        token keyed by the report's salt (`central#1a2b3c4d`; the
+        shared redaction rule list) and omits the salt: fit for a public
+        issue. `variant=full` is the report as recorded: no secret, but
+        every identifier. `format=markdown` is the issue text: the
+        diagnosis, its steps and evidence first, the probes, the context
+        and the timeline, the calls and the log folded. The answer
+        carries `Content-Disposition: attachment`. 404 for an id the
+        daemon does not keep.
+      tags: [diagnostics]
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+        - openIdConnect: [admin]
+      parameters:
+        - in: query
+          name: variant
+          schema: { $ref: "#/components/schemas/CCUReportVariant" }
+          description: public (the default) or full.
+        - in: query
+          name: format
+          schema: { $ref: "#/components/schemas/CCUReportFormat" }
+          description: json (the default) or markdown.
+      responses:
+        "200":
+          description: The report.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CCUReport" }
+            text/markdown:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /metrics:
     get:
       operationId: metrics
@@ -5575,12 +5925,18 @@ paths:
         The `metrics` block holds one typed snapshot per central, keyed
         by central name — RPC, callback-server, event-bus, cache,
         health, recovery, model and service counters as the daemon's
-        per-CCU aggregator sees them. It carries counters only, names
-        no device, and is therefore unaffected by `anonymize`.
+        per-CCU aggregator sees them. It carries counters only and
+        names no device; `anonymize` replaces its central-name keys.
 
-        Hashes device-address-shaped fields with a 12-hex sha256
-        prefix by default; pass `?anonymize=0` explicitly when
-        absolute fidelity is required.
+        By default the dump is anonymised with the redactor of the
+        diagnostic reports (ADR 0098, the shared redaction rule list,
+        21.8.0): central names, CCU hosts, device addresses, IP
+        addresses, URLs and long hex runs become per-dump tokens such as
+        `central#1a2b3c4d`. A central's token is the same in every
+        section, so interface ids (`central#1a2b3c4d-HmIP-RF`), map keys
+        and status entries still join; tokens of two dumps do not
+        correlate. Pass `?anonymize=0` explicitly when absolute fidelity
+        is required.
       tags: [diagnostics]
       security:
         - basicAuth: []
@@ -6062,6 +6418,11 @@ paths:
       responses:
         "204": { description: Certificate replaced and reloaded }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "413":
+          description: The form is larger than two parts of 1 MiB need.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /admin/mqtt/reload:
     post:
@@ -6734,6 +7095,124 @@ paths:
               schema: { $ref: "#/components/schemas/DiagnosticEventList" }
         "403": { $ref: "#/components/responses/NodeProblem" }
         "503": { $ref: "#/components/responses/NodeProblem" }
+  /node/diagnostic-reports:
+    get:
+      tags: [node]
+      operationId: listDiagnosticReports
+      summary: The node's kept diagnostic reports, newest first (0.24.0).
+      x-admin: true
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+        - openIdConnect: [admin]
+      description: |
+        The heads of the reports go-fabric keeps for the node
+        (`Node.DiagnosticReports`, go-fabric v0.40.0): its pairings as a
+        commissionee, its fabrics' reachability, its composition changes,
+        the commands an endpoint answered, its software updates and its
+        starts, the newest of each kind (go-fabric keeps 20 per kind, across
+        restarts). `kind` narrows the list to one kind, `fabric_index` to
+        the reports of one fabric, `endpoint` to the command reports of one
+        endpoint. An unknown kind lists nothing.
+      parameters:
+        - $ref: "#/components/parameters/ReportKind"
+        - $ref: "#/components/parameters/ReportFabric"
+        - $ref: "#/components/parameters/ReportEndpoint"
+      responses:
+        "200":
+          description: The reports.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagnosticReportList" }
+        "400": { $ref: "#/components/responses/NodeProblem" }
+        "403": { $ref: "#/components/responses/NodeProblem" }
+        "503": { $ref: "#/components/responses/NodeProblem" }
+    post:
+      tags: [node]
+      operationId: diagnoseNode
+      summary: Cut a diagnostic report now (0.24.0).
+      x-admin: true
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+        - openIdConnect: [admin]
+      description: |
+        Runs one of the node's on-demand diagnoses and answers the report
+        it kept, in the full variant: `reachability` of the fabric
+        `fabric_index` (go-fabric `Node.DiagnoseReachability`, with its
+        probes), `composition` (`DiagnoseComposition`), `command` of the
+        endpoint `endpoint` since `since` (`DiagnoseCommand`), `update` —
+        the node's own update as a requestor (`DiagnoseOwnUpdate`), or with
+        `node_id_hex` and `fabric_index` that requestor's update from the
+        node's own OTA provider (`DiagnoseUpdate`) — and `startup`, a
+        self-test (`DiagnoseStartup`). The stream reports the new report as
+        `diagnostic_report`. 400 for a kind the node does not cut or a
+        member its kind does not take; 404 for a fabric, endpoint or
+        requestor the node neither serves nor recorded; 501 when the node
+        keeps no recorder for the kind.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DiagnoseRequest" }
+      responses:
+        "200":
+          description: The report, full variant.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagnosticReport" }
+        "400": { $ref: "#/components/responses/NodeProblem" }
+        "403": { $ref: "#/components/responses/NodeProblem" }
+        "404": { $ref: "#/components/responses/NodeProblem" }
+        "413": { $ref: "#/components/responses/NodeProblem" }
+        "415": { $ref: "#/components/responses/NodeProblem" }
+        "500": { $ref: "#/components/responses/NodeProblem" }
+        "501": { $ref: "#/components/responses/NodeProblem" }
+        "503": { $ref: "#/components/responses/NodeProblem" }
+  /node/diagnostic-reports/{report}:
+    parameters:
+      - $ref: "#/components/parameters/ReportID"
+    get:
+      tags: [node]
+      operationId: getDiagnosticReport
+      summary: One diagnostic report, as JSON or Markdown, in the full or the public variant (0.24.0).
+      x-admin: true
+      security:
+        - basicAuth: []
+        - bearerAuth: []
+        - openIdConnect: [admin]
+      description: |
+        The report in go-fabric's renderings (`diagreport.Report.JSON` and
+        `Markdown`): `format=json` (the default) is the report of schema
+        `go-fabric.diagreport/v1`, `format=markdown` its issue text — the
+        diagnosis, the steps to try and the evidence first, then the
+        attempt with the schema version and the code. `variant=public` (the
+        default) replaces every identifier by a hash stable within the
+        report and is fit for a public issue; `variant=full` is the report
+        as recorded: no secret, but every identifier, for the operator and
+        an assistant they trust. The answer carries `Content-Disposition:
+        attachment` with a file name of the kind, the id and the variant.
+        404 for an id the node does not keep.
+      parameters:
+        - $ref: "#/components/parameters/ReportVariant"
+        - $ref: "#/components/parameters/ReportFormat"
+      responses:
+        "200":
+          description: The report.
+          headers:
+            Content-Disposition:
+              description: "`attachment; filename=\"go-fabric-<kind>-<id>-<variant>.json\"` (`.md` for Markdown)."
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DiagnosticReport" }
+            text/markdown:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/NodeProblem" }
+        "403": { $ref: "#/components/responses/NodeProblem" }
+        "404": { $ref: "#/components/responses/NodeProblem" }
+        "500": { $ref: "#/components/responses/NodeProblem" }
+        "503": { $ref: "#/components/responses/NodeProblem" }
   /node/exposure/schema:
     get:
       tags: [node]
@@ -6909,10 +7388,14 @@ paths:
         endpoints_changed, exposure_changed, surface_changed,
         session_opened, session_closed, subscriptions_changed,
         attribute_changed, cluster_event, health_sample, diagnostic_event,
-        nodes_changed; `data:` is the JSON payload (`FabricEvent`,
-        `WindowEvent`, `{}`, `ExposureEvent`, `SurfaceChangedEvent`,
-        `SessionEvent`, `AttributeChangedEvent`, `EventRecord`,
-        `HealthSampleEvent`, `DiagnosticEvent`, `NodesChangedEvent`).
+        nodes_changed, diagnostic_report; `data:` is the JSON payload
+        (`FabricEvent`, `WindowEvent`, `{}`, `ExposureEvent`,
+        `SurfaceChangedEvent`, `SessionEvent`, `AttributeChangedEvent`,
+        `EventRecord`, `HealthSampleEvent`, `DiagnosticEvent`,
+        `NodesChangedEvent`, `DiagnosticReportSummary`).
+        diagnostic_report (0.24.0) is every report the node keeps from now
+        on (go-fabric `Node.OnDiagnosticReport`): its head, as `GET
+        /node/diagnostic-reports` lists it.
         fabric_added (an AddNOC installed the fabric), fabric_updated (an
         UpdateNOC, UpdateFabricLabel or SetVIDVerificationStatement changed
         it; `FabricEvent` as fabric_added) and commissioning_complete (a
@@ -6938,6 +7421,10 @@ paths:
         session_closed and subscriptions_changed follow only a session
         session_opened reported.
         A comment line arrives every 15 s. No payload carries a passcode.
+        The stream is served while the node is pending (0.23.0) and ends
+        when the node's state moves (pending to running, running to
+        pending, a new pending reason) or the host swaps the node: a page
+        reconnects and reads the status again.
       responses:
         "200":
           description: The event stream.
@@ -7271,6 +7758,8 @@ paths:
         exists (compared case-insensitively — usernames are stored
         lower-cased); change an existing account through
         PATCH /users/{subject}, which also revokes its live sessions.
+        A name that starts with `paired:` is refused with 400: it is
+        reserved for the tokens of paired clients.
       tags: [user-admin]
       security:
         - basicAuth: []
@@ -7689,6 +8178,10 @@ paths:
     put:
       operationId: putCentral
       summary: Replace a central (admin)
+      description: >-
+        With `enabled: false` a running central is taken down and its
+        devices leave MQTT and Matter. Everything stored under its name
+        stays and applies again once it is enabled.
       tags: [central-admin]
       security:
         - basicAuth: []
@@ -7712,6 +8205,10 @@ paths:
     delete:
       operationId: deleteCentral
       summary: Delete a central (admin)
+      description: >-
+        Also deletes what is stored under its name, such as hidden and
+        locked channels, cached values and Matter exposures, whether or not
+        the central is enabled.
       tags: [central-admin]
       security:
         - basicAuth: []
@@ -7975,6 +8472,12 @@ paths:
           Optional disarm code. An absent body disarms code-free; an
           operator-session surface is permitted to do so even when a
           code policy is set (break-glass).
+
+
+          A silent panic that is hidden (`alarm.duress_visibility` below
+          `full`) ends only with a personal login: a password, a session,
+          single sign-on or Home Assistant ingress. With an API token the
+          zone is disarmed and the panic runs on; the answer is the same.
         content:
           application/json:
             schema: { $ref: "#/components/schemas/AlarmVerbRequest" }
@@ -8201,9 +8704,10 @@ paths:
           name: include_hidden
           schema: { type: boolean, default: false }
           description: >
-            Admin-only. Hidden rows (duress events) are kept off the default
-            feed for every role so an intruder next to a coerced operator sees
-            a clean journal. Setting `include_hidden=true` on a request made
+            Admin-only. Hidden rows (duress events, and everything a silent
+            panic below `alarm.duress_visibility: full` writes) are kept off
+            the default feed for every role so an intruder next to a coerced
+            operator sees a clean journal. Their ids are negative. Setting `include_hidden=true` on a request made
             with an admin identity is the sanctioned audit-read path that
             recovers them; the flag is ignored for any non-admin request or an
             admin request that omits it.
@@ -8423,7 +8927,9 @@ paths:
         which records individual events — an incident is the whole episode, and
         it carries the full source ledger: every data point that contributed,
         not only the one that opened it. A second detector firing while the
-        siren already sounds appears in `sources` and nowhere else.
+        siren already sounds appears in `sources` and nowhere else. An
+        intrusion has an incident of its own beside a hazard or panic one.
+        A silent panic is listed only under `alarm.duress_visibility: full`.
       tags: [alarm]
       parameters:
         - in: query
@@ -8822,13 +9328,44 @@ components:
       description: |
         Optional client-supplied UUID for retry deduplication on
         mutating requests. The daemon caches the response per
-        `(method, path, key)` for 5 minutes; a retry with the same key
+        `(method, path, query, user, key)` for 5 minutes; a retry with the same key
         within that window replays the cached response and sets the
         `Idempotent-Replay: true` response header. Keys older than 5
         minutes (or evicted under memory pressure) flow through as
         fresh requests. The cache key does NOT include the request
         body — a retry MUST use the same body as the original; the
         daemon trusts the client's key choice.
+    ReportID:
+      name: report
+      in: path
+      required: true
+      description: A diagnostic report's id as the report list names it (0.24.0).
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$" }
+    ReportKind:
+      name: kind
+      in: query
+      description: "Only the reports of this kind (0.24.0): pairing, reachability, composition, command, ota, camera, startup, or a kind a later go-fabric adds."
+      schema: { type: string, pattern: "^[a-z][a-z0-9-]{0,31}$" }
+    ReportFabric:
+      name: fabric_index
+      in: query
+      description: Only the reports about this fabric (0.24.0).
+      schema: { type: integer, minimum: 1, maximum: 254 }
+    ReportEndpoint:
+      name: endpoint
+      in: query
+      description: Only the command reports of this endpoint (0.24.0).
+      schema: { type: integer, minimum: 0, maximum: 65534 }
+    ReportVariant:
+      name: variant
+      in: query
+      description: "public (the default): every identifier replaced, fit for a public issue; full: as recorded, no secret but every identifier (0.24.0)."
+      schema: { $ref: "#/components/schemas/NodeReportVariant" }
+    ReportFormat:
+      name: format
+      in: query
+      description: "json (the default): the report of schema go-fabric.diagreport/v1; markdown: its issue text (0.24.0)."
+      schema: { $ref: "#/components/schemas/NodeReportFormat" }
   responses:
     BadRequest:
       description: Validation or parsing failure
@@ -9838,24 +10375,30 @@ components:
     PairingAsk:
       type: object
       required: [app, role, commit]
+      description: |
+        Unknown fields are refused. `app_version`, `instance`, `name` and
+        `purpose` lose their non-printable characters, runs of white space
+        become one space, and what exceeds the stated length is cut.
       properties:
         app:
           type: string
           description: Short app id (letters, digits, `. _ -`, ≤48 chars).
-        app_version: { type: string }
+        app_version:
+          type: string
+          description: Cut after 32 characters.
         instance:
           type: string
-          description: Which installation of the app, e.g. a hostname.
+          description: Which installation of the app, e.g. a hostname. Cut after 64 characters.
         name:
           type: string
-          description: Human-readable name the admin card shows; defaults to app (+ instance).
+          description: Human-readable name the admin card shows; defaults to app (+ instance). Cut after 64 characters.
         role:
           type: string
           enum: [viewer, operator]
           description: The role the token shall carry. `admin` is never pairable.
         purpose:
           type: string
-          description: One sentence the administrator reads next to the request.
+          description: One sentence the administrator reads next to the request. Cut after 200 characters.
         commit:
           type: string
           description: Hex SHA-256 of the client's random nonce (≥16 bytes), revealed with the first poll.
@@ -10337,8 +10880,15 @@ components:
           type: boolean
         reason:
           type: string
-          enum: [not_supported_by_system, missing_scope, not_ready, addon_not_running]
-          description: Why the feature is unavailable; absent when it is available.
+          enum: [not_supported_by_system, missing_scope, not_ready, addon_not_running, not_configured, probe_failed]
+          description: |
+            Why the feature is unavailable; absent when it is available.
+            `not_configured`: the system could offer it, but the daemon's
+            configuration leaves it off (an opt-in such as
+            `sysvar_value_change`, or the values cache that keeps system
+            variable change times). `probe_failed`: it is switched on, but
+            the daemon's probe found the system without it (a CCU without
+            the ValueChange methods).
         scope:
           type: string
           description: |
@@ -10350,6 +10900,132 @@ components:
             The add-on that would provide the feature, when `reason` is
             `addon_not_running`: it is installed on the system but does not
             run (for example `Logic` on openccu-lite).
+        delivery:
+          $ref: '#/components/schemas/FeatureDelivery'
+          description: |
+            How the feature's data reaches the daemon, from the feature
+            catalog: pushed by the system, read on a schedule, pushed
+            changes between scheduled reads (`hybrid`: system variables
+            while the ValueChange push runs), or an action or read a caller
+            starts. Absent for a key the catalog does not carry.
+        poll_interval_s:
+          type: integer
+          description: |
+            Period in seconds of the job that reads the feature's data, for
+            a `poll` or `hybrid` feature whose job runs on this central.
+        unlock:
+          type: array
+          description: |
+            For an unavailable feature: what the feature catalog's cell of
+            the central's own variant requires (a scope, an add-on, a
+            capability of the system, a setting). Absent when the feature
+            is available or the variant does not offer it at all; the
+            catalog (`GET /system/feature-catalog`) says which variant
+            would.
+          items:
+            $ref: '#/components/schemas/FeatureRequirement'
+    FeatureDelivery:
+      type: string
+      enum: [push, poll, hybrid, on_demand]
+      description: |
+        How a feature's data reaches the daemon: pushed by the system, read
+        on a schedule, pushed changes between scheduled reads, or an action
+        or read a caller starts.
+    FeatureCatalogCellStatus:
+      type: string
+      enum: [supported, unsupported, conditional]
+      description: Whether a variant offers a feature on a path; `conditional` lists its `requires`.
+    SystemVariant:
+      type: string
+      enum: [ccu, openccu, openccu_ha_app, openccu_lite]
+      description: |
+        A feature catalog column a central of this daemon can belong to: a
+        stock CCU or debmatic, OpenCCU, OpenCCU as a Home Assistant app, or
+        openccu-lite.
+    FeatureRequirement:
+      type: object
+      required: [kind, value]
+      description: One condition of a conditional feature catalog cell.
+      properties:
+        kind:
+          type: string
+          description: '`system`, `capability`, `addon`, `scope`, `backend` or `config`.'
+        value:
+          type: string
+          description: The scope, add-on, capability or setting it names.
+        note:
+          type: object
+          description: Explanation per language (`en`, `de`).
+          additionalProperties: { type: string }
+    FeatureCatalog:
+      type: object
+      required: [schema_version, paths, variants, features]
+      description: |
+        The curated feature catalog (go-openccu-data). `support` of a
+        feature is keyed `<variant>/<path>`.
+      properties:
+        schema_version: { type: integer }
+        paths:
+          type: object
+          description: Access paths (`direct`, `loom`) with their names.
+          additionalProperties:
+            type: object
+            properties:
+              name:
+                type: object
+                additionalProperties: { type: string }
+        variants:
+          type: object
+          description: |
+            System variants (`ccu`, `openccu`, `openccu_ha_app`,
+            `openccu_lite`, `ccu_jack`, `homegear`) with their names, an
+            optional note and the paths each is reachable on.
+          additionalProperties:
+            type: object
+            required: [name, paths]
+            properties:
+              name:
+                type: object
+                additionalProperties: { type: string }
+              note:
+                type: object
+                additionalProperties: { type: string }
+              paths:
+                type: array
+                items: { type: string }
+        features:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeatureCatalogEntry'
+    FeatureCatalogEntry:
+      type: object
+      required: [key, group, origin, delivery, name, support]
+      properties:
+        key: { type: string }
+        group: { type: string }
+        origin:
+          type: string
+          description: '`loom` for a key this daemon reports, `catalog` for one only the catalog names.'
+        delivery:
+          $ref: '#/components/schemas/FeatureDelivery'
+        name:
+          type: object
+          additionalProperties: { type: string }
+        support:
+          type: object
+          description: One cell per `<variant>/<path>`.
+          additionalProperties:
+            $ref: '#/components/schemas/FeatureCatalogCell'
+    FeatureCatalogCell:
+      type: object
+      required: [status]
+      properties:
+        status:
+          $ref: '#/components/schemas/FeatureCatalogCellStatus'
+        requires:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeatureRequirement'
     SystemCCUEntry:
       type: object
       required: [name, host, available, is_ha_app, configured_interfaces, readiness, features]
@@ -10467,6 +11143,13 @@ components:
             RaspberryMatic); `openccu-lite` is a system managed through the
             occulited API. Absent until the central's first bring-up has
             resolved it.
+        variant:
+          $ref: '#/components/schemas/SystemVariant'
+          description: |
+            The feature catalog's column the central belongs to: a stock
+            CCU or debmatic, OpenCCU, OpenCCU as a Home Assistant app, or
+            openccu-lite (see `GET /system/feature-catalog`). Absent until
+            the product is resolved.
         features:
           type: object
           description: |
@@ -10946,7 +11629,8 @@ components:
           type: integer
           description: |
             The channel number the subject belongs to; `-1` for a
-            subject of the device itself (the firmware-update entity).
+            subject of the device itself (the firmware-update entity, the
+            "last seen" time).
         kind:
           type: string
           description: |
@@ -10957,13 +11641,15 @@ components:
             VALUES paramset. On `ha_discovery`: `data_point`,
             `channel_entity` (the entity of the channel's custom data
             point), `event`, `schedule`, `schedule_switch`, `combined`,
-            `update`, and `companion` (an entity announced alongside
+            `update`, `last_seen` (the device's "last seen" timestamp
+            sensor, disabled by default), and `companion` (an entity announced alongside
             another: the press button of a writable press, the notify
             entity of a text display). On `mqtt_raw`: `device`,
             `data_point`, `channel_state` (the aggregate state of the
             channel's custom data point), `week_profile`, `schedule`,
-            `schedule_switch`, `combined`. Absent on `rest`, whose
-            subjects are the data points of the VALUES paramset.
+            `schedule_switch`, `combined`. On `rest`: `device` for a
+            subject of the device itself; absent for the data points of
+            the VALUES paramset.
         key:
           type: string
           description: |
@@ -10975,11 +11661,12 @@ components:
             key of a schedule switch, the kind of a combined entity, or
             `<component>/<object_id>` of a companion. On `mqtt_raw` the
             parameter of a data point (`MASTER:<parameter>` for the
-            MASTER paramset), `online`, `info`, `diagnostics` or
-            `update` for a topic of the device, `active_entries` or
+            MASTER paramset), `online`, `info`, `diagnostics`, `update`
+            or `last_seen` for a topic of the device, `active_entries` or
             `attributes` of a schedule, the key of a schedule switch, the
             kind of a channel state or a combined data point. On `rest`
-            the parameter.
+            the parameter, or `last_seen` for the device's "last seen"
+            time.
         verdict: { $ref: "#/components/schemas/ProjectionVerdict" }
         reason:
           type: string
@@ -11029,7 +11716,9 @@ components:
             `node_id`, `object_id`, and `discovery_topic` unless the
             bridge publishes one document per device. On `mqtt_raw`:
             `topic`, the retained topic the state is written to. On
-            `rest`: `path`, the data point's REST path.
+            `rest`: `path`, the data point's REST path, or for a subject
+            of the device the device's path and `field`, the member that
+            carries it.
 
     DeviceDetail:
       description: |
@@ -11058,7 +11747,7 @@ components:
               items: { $ref: "#/components/schemas/ChannelSummary" }
     ChannelFlags:
       type: object
-      description: Operator per-channel overrides (G12).
+      description: Operator per-channel overrides.
       required: [hidden, locked]
       properties:
         hidden:
@@ -11070,7 +11759,7 @@ components:
     ChannelFlagsRequest:
       type: object
       description: |
-        Partial update of the operator per-channel overrides (G12). An absent
+        Partial update of the operator per-channel overrides. An absent
         field keeps its current value.
       properties:
         hidden:
@@ -11181,14 +11870,14 @@ components:
         hidden:
           type: boolean
           description: |
-            Operator per-channel override (G12): when true the channel is
+            Operator per-channel override: when true the channel is
             hidden from the operation surfaces (data-point list, MQTT, Matter).
             The channel stays in the device detail so it remains manageable.
             Omitted when false.
         locked:
           type: boolean
           description: |
-            Operator per-channel override (G12): when true control writes to
+            Operator per-channel override: when true control writes to
             the channel's VALUES paramset are rejected (423). Reads and
             MASTER/config edits are unaffected. Omitted when false.
         event_groups:
@@ -11526,9 +12215,10 @@ components:
         central:
           type: string
           description: |
-            Optional CCU name. Device addresses are globally unique, so the
-            writer resolves the owning CCU from `address`; `central` is
-            informational.
+            Optional CCU name. Without it the write goes to the first CCU
+            that holds `address`. With it the write goes to that CCU, and
+            400 is answered when the CCU is unknown or does not hold the
+            device.
         address:
           type: string
           description: Channel address, e.g. "0001D3C99C1234:1".
@@ -11770,6 +12460,26 @@ components:
             Device part of `channel` (before the ":"). Clients use it to
             group the entity under the owning physical device; absent
             together with `channel` (entity belongs on the hub card).
+        last_changed_at:
+          type: string
+          format: date-time
+          description: |
+            When the value changed last (UTC, milliseconds). Kept across
+            daemon restarts. A change made while the daemon was not
+            observing is stamped with the CCU's last write of the variable
+            when the CCU reports one, else with the first observation after
+            the restart; either is no earlier than the change (the CCU's
+            write time to the whole second). The CCU's write
+            time alone is no change time, because a write of the same value
+            and a ReGa restart move it too. Absent before the first
+            observation.
+        last_seen_at:
+          type: string
+          format: date-time
+          description: |
+            When the daemon last observed the value, a repeated value
+            included (UTC, milliseconds). Absent before the first
+            observation.
     SysvarSetRequest:
       type: object
       required: [value]
@@ -12095,6 +12805,14 @@ components:
         enabled:
           type: boolean
           description: Include (true) / exclude (false) the channel from the week-program schedule.
+    InterfacePairing:
+      type: string
+      enum: [window, search]
+      description: |
+        How a new device joins an interface. `window`: a pairing window is
+        opened for a time (`POST /install-mode/interfaces`). `search`: the
+        wired bus is searched once (`POST /install-mode/search`). Absent on
+        an interface no device can be paired on.
     InterfaceState:
       type: object
       required: [id, name, connected, interface]
@@ -12106,6 +12824,7 @@ components:
         central_id: { type: string }
         host: { type: string }
         note: { type: string }
+        pairing: { $ref: "#/components/schemas/InterfacePairing" }
         duty_cycle:
           type: integer
           description: |
@@ -12661,6 +13380,9 @@ components:
         system_type:
           type: string
           enum: [ccu, openccu-lite]
+        variant:
+          $ref: '#/components/schemas/SystemVariant'
+          description: The central's feature catalog column, as on `/system/ccu`.
         features:
           type: object
           propertyNames:
@@ -12688,9 +13410,6 @@ components:
         client_state: { type: string, description: "hmenum.ClientState string form" }
         callback_state: { type: string }
         degraded_interfaces:
-          type: array
-          items: { type: string }
-        issues:
           type: array
           items: { type: string }
         event_at:
@@ -12731,6 +13450,16 @@ components:
           description: |
             Device part of `channel` (before the ":"); omitted together
             with `channel`.
+        last_changed_at:
+          type: string
+          format: date-time
+          description: |
+            The variable's change time as `SysvarSummary.last_changed_at`
+            reports it when the frame is built: normally the time of this
+            change, or of a later one already recorded. The first
+            observation after a daemon restart also raises the frame; when
+            its value equals the stored one, this is the stored change
+            time. Omitted when the variable has left the hub.
 
     ProgramExecutedPayload:
       type: object
@@ -12981,8 +13710,12 @@ components:
       type: object
       description: |
         Payload of an `alarm.triggered` broadcast. Topic `alarm.panel`.
-        Fires when an zone enters `triggered` and an incident is
-        opened (or re-adopted after a restart / reconnect).
+        Fires when an incident is opened on a zone (or re-adopted after
+        a restart / reconnect), and again when a panic key joins a
+        running hazard or panic incident. An intrusion and a hazard or
+        panic incident run beside each other, so a zone that already
+        shows `triggered` can report a second incident. A silent panic
+        is reported here only under `alarm.duress_visibility: full`.
       required: [zone_id, zone_name, incident_id, cause]
       properties:
         zone_id: { type: string }
@@ -13031,10 +13764,15 @@ components:
             exactly the requirement the daemon enforces, so a client
             prompts for a code precisely when one is needed. The master
             aggregate carries `true` when any member zone requires one.
+            It speaks of a disarmed zone. Changing the mode of a zone that
+            is not disarmed needs what `code_disarm_required` says as well,
+            for a source without a login of its own (MQTT, a CCU system
+            variable, the MCP server).
         code_disarm_required:
           type: boolean
           description: |
-            Effective per-zone code requirement for disarming; same
+            Effective per-zone code requirement for disarming, and for
+            changing the mode of a zone that is not disarmed; same
             derivation and master aggregation as `code_arm_required`.
 
     AlarmPanelChangedPayload:
@@ -13626,6 +14364,402 @@ components:
         device_address: { type: string }
         available: { type: boolean }
 
+    DiagnosisList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/Diagnosis" }
+    Diagnosis:
+      type: object
+      description: |
+        One diagnosis of a central (ADR 0098), the item of `GET /diagnoses`
+        and the payload of a `diagnosis.changed` broadcast (topic
+        `system.{central}.diagnoses`). It carries no text: `code`,
+        `severity`, `responsibility`, `shared` and `likely` are facts of the
+        shared diagnosis catalogue, and `placeholders` holds the values its
+        texts take.
+      required: [key, code, parent, kind, severity, responsibility, shared, likely, scope, placeholders, state, since]
+      properties:
+        key:
+          type: string
+          description: Identifies the condition, stable across code changes for as long as it holds.
+        code:
+          type: string
+          description: Catalogue code, such as `ccu-unreachable`.
+        parent:
+          type: array
+          items: { type: string }
+          description: Ancestor chain of `code`, nearest first; a client that does not know `code` shows the nearest ancestor it knows.
+        kind:
+          type: string
+          description: Diagnosis kind, such as `ccu-reachability`.
+        severity: { $ref: "#/components/schemas/DiagnosisSeverity" }
+        responsibility: { $ref: "#/components/schemas/DiagnosisResponsibility" }
+        shared:
+          type: array
+          items: { type: string }
+          description: Further responsibilities that may be involved.
+        likely:
+          type: boolean
+          description: The verdict is inferred; the daemon could not observe the cause directly.
+        scope: { $ref: "#/components/schemas/DiagnosisScope" }
+        placeholders:
+          type: object
+          additionalProperties: { type: string }
+          description: Values of the placeholders the catalogue texts of `code` take; a value the daemon could not determine is absent.
+        report_id:
+          type: string
+          description: The report that proves the diagnosis, when there is one.
+        state: { $ref: "#/components/schemas/DiagnosisState" }
+        since:
+          type: string
+          format: date-time
+          description: When the condition opened with this code, RFC 3339 UTC.
+    DiagnosisSeverity:
+      type: string
+      enum: [warning, error, critical]
+      description: Severity of a diagnosis, in Home Assistant's issue levels.
+    DiagnosisResponsibility:
+      type: string
+      enum: [user, environment, ccu, device, loom, open, none]
+      description: Who has to act on a diagnosis.
+    DiagnosisState:
+      type: string
+      enum: [open, cleared]
+      description: "`cleared` appears only on a broadcast; the open set holds open diagnoses."
+    DiagnosisScope:
+      type: object
+      required: [central]
+      properties:
+        central: { type: string }
+        interface_id:
+          type: string
+          description: The interface a code about one interface names.
+        device:
+          type: string
+          description: The device a code about one device names.
+
+    CCUReportList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/CCUReportHead" }
+    CCUReportHead:
+      type: object
+      required: [id, kind, scope, trigger, start, end, outcome, pinned]
+      properties:
+        id: { type: string }
+        kind: { type: string }
+        scope: { $ref: "#/components/schemas/DiagnosisScope" }
+        trigger: { $ref: "#/components/schemas/CCUReportTrigger" }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        outcome: { $ref: "#/components/schemas/CCUReportOutcome" }
+        code:
+          type: string
+          description: The code of the report's diagnosis; absent when none held.
+        pinned:
+          type: boolean
+          description: The report is behind an open diagnosis; retention keeps it.
+        compact:
+          type: boolean
+          description: The calls and the log were dropped once the diagnosis cleared.
+    CCUReportTrigger:
+      type: string
+      description: "`matter`: a `command` report cut for the device behind a bridged Matter endpoint when the Matter bridge cut its own command report; the bridge's report refers to it."
+      enum: [on-demand, offline, start, recovered, matter]
+    CCUReportOutcome:
+      type: string
+      description: "`cancelled`: the window ended because the central left."
+      enum: [succeeded, failed, recovered, cancelled]
+    CCUReportSchemaID:
+      type: string
+      enum: [openccu-loom.report/v1]
+    CCUReportVariant:
+      type: string
+      description: "public: every identifier replaced by a per-report token; full: as recorded."
+      enum: [public, full]
+    CCUReportFormat:
+      type: string
+      enum: [json, markdown]
+    CCUReportTransport:
+      type: string
+      enum: [xmlrpc, binrpc, occulited]
+    CCUReportListenerProtocol:
+      type: string
+      enum: [xmlrpc, binrpc]
+    CCUReportAdvertisedHostSource:
+      type: string
+      description: "override: the operator's public_host; egress: the local address toward the CCU; undetermined: neither; none: the central needs no callback."
+      enum: [override, egress, undetermined, none]
+    CCUReportStepResult:
+      type: string
+      enum: [ok, fail]
+    CCUReportCallOutcome:
+      type: string
+      enum: [ok, fault, error]
+    CCUReportFindingResult:
+      type: string
+      enum: [pass, fail, probe-not-run]
+    CCUReportKind:
+      type: string
+      enum: [ccu-reachability, command]
+    CCUReportWriteMethod:
+      type: string
+      enum: [set_value, put_paramset]
+    CCUReportParamset:
+      type: string
+      enum: [values, master, link]
+    CCUReportSurface:
+      type: string
+      description: "The north-bound surface a write came from; `unknown` when its ingress did not say."
+      enum: [rest, websocket, mqtt, mcp, matter, daemon, unknown]
+    CCUReportWriteOutcome:
+      type: string
+      description: "The diagnosis signal record's outcome, or `cancelled` / `error` for an end the record has no value for."
+      enum: [ok, fault, no_connection, reply_lost, timeout, circuit_open, shed, permission_denied, cancelled, error]
+    CCUReportConfirmation:
+      type: string
+      description: |
+        `confirmed`: an event carried the written value; `contradicted`:
+        an event carried another one; `unconfirmed`: the optimistic window
+        closed without one; `pending`: no event settled it yet; `none`:
+        no optimistic value applies (a failed write, a paramset write).
+      enum: [confirmed, contradicted, unconfirmed, pending, none]
+    CCUReportCutRequest:
+      type: object
+      required: [central]
+      properties:
+        central: { type: string }
+        interface_id:
+          type: string
+          description: Kind `ccu-reachability`; cut the record of this interface only.
+        kind:
+          $ref: "#/components/schemas/CCUReportKind"
+          description: The report kind; `ccu-reachability` when absent (21.10.0).
+        address:
+          type: string
+          description: Kind `command`, required; the device or channel address whose writes the report covers (21.10.0).
+        window_seconds:
+          type: integer
+          minimum: 0
+          maximum: 86400
+          description: Kind `command`; how far back the report reaches, 600 when 0 or absent (21.10.0).
+    CCUReport:
+      type: object
+      description: |
+        A CCU diagnostic report, schema `openccu-loom.report/v1` (ADR 0098).
+        A reader that finds another `schema` does not read it as this one.
+      required: [schema, id, kind, variant, scope, trigger, start, end, outcome, module, backend, topology, steps, calls, log, findings]
+      properties:
+        schema: { $ref: "#/components/schemas/CCUReportSchemaID" }
+        id: { type: string }
+        kind: { type: string }
+        variant: { $ref: "#/components/schemas/CCUReportVariant" }
+        scope: { $ref: "#/components/schemas/DiagnosisScope" }
+        trigger: { $ref: "#/components/schemas/CCUReportTrigger" }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        outcome: { $ref: "#/components/schemas/CCUReportOutcome" }
+        module:
+          type: object
+          required: [version, go_version, os, arch]
+          properties:
+            version: { type: string }
+            go_version: { type: string }
+            os: { type: string }
+            arch: { type: string }
+        backend:
+          type: object
+          required: [system_type, host, interfaces]
+          properties:
+            system_type: { type: string }
+            host: { type: string }
+            product: { type: string }
+            firmware: { type: string }
+            interfaces:
+              type: array
+              items:
+                type: object
+                required: [id, type, transport, tls]
+                properties:
+                  id: { type: string }
+                  type: { type: string }
+                  transport: { $ref: "#/components/schemas/CCUReportTransport" }
+                  tls: { type: boolean }
+        topology:
+          type: object
+          required: [listeners, advertised_host_source, allow_list, deployment]
+          properties:
+            listeners:
+              type: array
+              items:
+                type: object
+                required: [protocol, bound]
+                properties:
+                  protocol: { $ref: "#/components/schemas/CCUReportListenerProtocol" }
+                  port: { type: integer }
+                  bound: { type: boolean }
+                  error: { type: string }
+                  refused:
+                    type: array
+                    description: >-
+                      The peers whose connections the allowed callback
+                      sources refused on this listener in the window,
+                      newest first. The listeners are shared by every
+                      central, so the list is the same in every central's
+                      report. The public variant replaces each peer with a
+                      host token.
+                    items:
+                      type: object
+                      required: [peer, count, last]
+                      properties:
+                        peer: { type: string, description: "The peer's address; empty when it was not an IP address." }
+                        count: { type: integer }
+                        last: { type: string, format: date-time }
+            advertised_host: { type: string }
+            advertised_host_source: { $ref: "#/components/schemas/CCUReportAdvertisedHostSource" }
+            allow_list: { type: boolean }
+            deployment: { type: string }
+        steps:
+          type: array
+          items:
+            type: object
+            required: [number, name, start, duration_ms, result]
+            properties:
+              number: { type: integer }
+              name: { type: string }
+              start: { type: string, format: date-time }
+              duration_ms: { type: integer, format: int64 }
+              result: { $ref: "#/components/schemas/CCUReportStepResult" }
+              error: { type: string }
+        calls:
+          type: array
+          description: The RPC calls of the window; never their parameters.
+          items:
+            type: object
+            required: [at, method, duration_ms, outcome]
+            properties:
+              at: { type: string, format: date-time }
+              method: { type: string }
+              interface: { type: string }
+              duration_ms: { type: integer, format: int64 }
+              outcome: { $ref: "#/components/schemas/CCUReportCallOutcome" }
+              fault_code: { type: integer }
+              error: { type: string }
+        log:
+          type: array
+          description: The debug-level log capture of the window, whatever the host's log level.
+          items:
+            type: object
+            required: [at, level, message]
+            properties:
+              at: { type: string, format: date-time }
+              level: { type: string }
+              message: { type: string }
+              attrs:
+                type: object
+                additionalProperties: { type: string }
+        diagnosis:
+          type: object
+          required: [code, parent, responsibility, shared, likely, severity, summary, steps, evidence, placeholders]
+          properties:
+            code: { type: string }
+            parent: { type: array, items: { type: string } }
+            responsibility: { $ref: "#/components/schemas/DiagnosisResponsibility" }
+            shared: { type: array, items: { type: string } }
+            likely: { type: boolean }
+            severity: { $ref: "#/components/schemas/DiagnosisSeverity" }
+            summary: { type: string, description: "The catalogue's English summary, placeholders filled." }
+            steps:
+              type: array
+              items:
+                type: object
+                required: [id, text]
+                properties:
+                  id: { type: string }
+                  text: { type: string }
+            evidence: { type: array, items: { type: string } }
+            placeholders:
+              type: object
+              additionalProperties: { type: string }
+        findings:
+          type: array
+          description: The probes' results; `probe-not-run` carries its reason and never counts as a pass.
+          items:
+            type: object
+            required: [probe, result]
+            properties:
+              probe: { type: string }
+              result: { $ref: "#/components/schemas/CCUReportFindingResult" }
+              detail: { type: string }
+              diagnosis: { type: string }
+        compact: { type: boolean }
+        truncated:
+          type: array
+          description: What the 2 MiB cap cut, by section.
+          items:
+            type: object
+            required: [section, dropped]
+            properties:
+              section: { type: string }
+              dropped: { type: integer }
+        salt:
+          type: string
+          description: The full variant only; keys the public variant's tokens.
+        target: { $ref: "#/components/schemas/CCUReportTarget" }
+        commands:
+          type: array
+          description: Kind `command` (21.10.0); the writes to the target in the window, oldest first.
+          items: { $ref: "#/components/schemas/CCUReportCommand" }
+    CCUReportTarget:
+      type: object
+      description: |
+        The device of a `command` report as the central's device model saw
+        it at the cut (21.10.0). `known` is false when the model does not
+        hold the device; the flags are then unset.
+      required: [address, known, rx_mode, unreach, config_pending]
+      properties:
+        address: { type: string }
+        interface_id: { type: string }
+        known: { type: boolean }
+        model: { type: string }
+        rx_mode:
+          type: integer
+          description: RX_MODE bit set of the device description (1 ALWAYS, 2 BURST, 4 CONFIG, 8 WAKEUP, 16 LAZY_CONFIG).
+        unreach: { type: boolean }
+        config_pending: { type: boolean }
+        duty_cycle: { type: boolean, description: "DUTY_CYCLE on channel 0; absent when the device has none." }
+        phase: { type: string, description: "The central's readiness phase at the cut." }
+    CCUReportCommand:
+      type: object
+      description: |
+        One write of a `command` report (21.10.0): never the values written.
+      required: [at, duration_ms, interface_id, address, method, paramset, paramset_key, parameters, surface, outcome, confirmation, unreach, config_pending]
+      properties:
+        at: { type: string, format: date-time }
+        duration_ms: { type: number }
+        interface_id: { type: string }
+        address: { type: string }
+        method: { $ref: "#/components/schemas/CCUReportWriteMethod" }
+        paramset: { $ref: "#/components/schemas/CCUReportParamset" }
+        paramset_key: { type: string, description: "The paramset key on the wire; a link partner's address for `link`." }
+        parameters: { type: array, items: { type: string } }
+        rx_mode: { type: string, description: "The receive mode passed with the call; absent when none." }
+        surface: { $ref: "#/components/schemas/CCUReportSurface" }
+        outcome: { $ref: "#/components/schemas/CCUReportWriteOutcome" }
+        fault_code: { type: integer }
+        fault_message: { type: string }
+        error: { type: string }
+        confirmation: { $ref: "#/components/schemas/CCUReportConfirmation" }
+        unreach: { type: boolean }
+        config_pending: { type: boolean }
+        code: { type: string, description: "The catalogue code of the write; absent when it raised none." }
+
     DeviceRefreshedPayload:
       type: object
       description: |
@@ -13666,6 +14800,26 @@ components:
         central: { type: string }
         interface_id: { type: string }
         device_address: { type: string }
+
+    DeviceFirmwareChangedPayload:
+      type: object
+      description: |
+        Payload of a `device.firmware_changed` broadcast. Topic pattern
+        `device.{address}.lifecycle` — the same topic as `device.created`;
+        subscribers route by the envelope `type` field. Fires when a device's
+        firmware record changes: the installed version (an update completed),
+        the version the CCU offers, or the update state — a change of the
+        update state alone (READY_FOR_UPDATE → UP_TO_DATE) fires too.
+
+        `previous` and `current` are the record before and after, in the
+        shape of the device summary's `firmware` member.
+      required: [central, interface_id, device_address, previous, current]
+      properties:
+        central: { type: string }
+        interface_id: { type: string }
+        device_address: { type: string }
+        previous: { $ref: '#/components/schemas/DeviceFirmware' }
+        current: { $ref: '#/components/schemas/DeviceFirmware' }
 
     ScheduleChangedPayload:
       type: object
@@ -14586,8 +15740,10 @@ components:
           type: string
           description: >
             Dimmer ramp time, same format and exactness rule as `duration`,
-            including the reserved word `permanent` — the CCU builds both
-            editors from one helper, so the encoding is shared.
+            including the reserved word `permanent`: RAMP_TIME uses the same
+            base x factor encoding. The CCU's own ramp-time editor offers no
+            "Dauerhaft"; a device can still hold the pair, and it reads back
+            as `permanent`.
         lock_mode: { type: string }
         lock_action: { type: string }
         permission: { type: string }
@@ -15001,8 +16157,8 @@ components:
         type:
           type: string
           description: |
-            Incident type the entry was recorded under (`rpc_fault`,
-            `pingpong_mismatch`, …). Vocabulary: the IncidentType enum in
+            Incident type the entry was recorded under (`diagnosis_opened`,
+            `diagnosis_cleared`, …). Vocabulary: the IncidentType enum in
             `assets/schemas/enums.json`.
         interface_id:
           type: string
@@ -15010,6 +16166,17 @@ components:
             Interface of an interface-scoped incident, the same id
             `GET /interfaces` reports as `id`. Absent for a central-level
             incident.
+        code:
+          type: string
+          description: |
+            Diagnosis code of a timeline row (ADR 0098): the code that
+            opened or cleared. Absent on a row no diagnosis stands behind.
+        report_id:
+          type: string
+          description: |
+            Id of the diagnostic report that proves the row's diagnosis,
+            readable at `GET /diagnostic-reports/{report}`. Absent when no
+            report was cut.
 
     InboxDevice:
       type: object
@@ -15489,7 +16656,12 @@ components:
           description: Sensor ids currently bypassed for the active/pending arm.
         incident:
           type: object
-          description: The zone's open incident, present only while `state` is `triggered`.
+          description: >-
+            The zone's open incident, present only while `state` is
+            `triggered`. While an intrusion and a hazard or panic incident
+            are both open it is the intrusion, so the id can change while
+            the zone stays `triggered`; `silenced` is true once every
+            incident shown is silenced.
           properties:
             id: { type: string }
             silenced: { type: boolean }
@@ -15573,7 +16745,8 @@ components:
           type: boolean
           description: >
             A PIN that disarms normally but fires a silent duress alarm.
-            Only meaningful for the pin kind.
+            Only the pin kind takes it; a request that sets it for another
+            kind is refused with 422.
         perms: { $ref: "#/components/schemas/AlarmCodePerms" }
         zones:
           type: array
@@ -15612,7 +16785,10 @@ components:
           description: >
             Cleartext code, write-only, for the pin kind. Omitted on
             update to keep the existing hash.
-        duress: { type: boolean }
+        duress:
+          type: boolean
+          description: >
+            See `AlarmCode.duress`: for the pin kind only, 422 otherwise.
         perms: { $ref: "#/components/schemas/AlarmCodePerms" }
         zones:
           type: array
@@ -15684,7 +16860,12 @@ components:
         class:
           type: string
           enum: [smoke, water, gas, co, tamper, battery, technical, intrusion, panic]
-        active: { type: boolean }
+        active:
+          type: boolean
+          description: >
+            Whether the class is active. `panic` is active as long as a panic
+            incident that is shown runs, which includes one a panic key raised
+            without any source.
         severity:
           type: string
           enum: [ok, info, warning, alarm, critical]
@@ -16164,7 +17345,7 @@ components:
           description: |
             The determined value. Type follows the parameter's
             declared TYPE (bool / number / string); null when the
-            backend does not support the operation (e.g. CUxD).
+            CCU answered without a value; read the paramset again then.
     DeviceInstallModeRequest:
       type: object
       properties:
@@ -16375,9 +17556,6 @@ components:
               central_state: { type: string }
               connection_state: { type: string }
               degraded_interfaces:
-                type: array
-                items: { type: string }
-              issues:
                 type: array
                 items: { type: string }
               event_at: { type: string, format: date-time }
@@ -16785,7 +17963,11 @@ components:
       type: object
       required: [enabled, listening, endpoint_count, fabric_count, advertising, commissioning_window_open, exposure]
       properties:
-        enabled: { type: boolean }
+        enabled: { type: boolean, description: "Whether the node family is served for the node: false without a node (`state` disabled), true while it is pending or running." }
+        state: { $ref: "#/components/schemas/NodeState" }
+        pending_reason: { type: string, description: "Why the node is pending, in the host's language (0.23.0, the pending `NodeSwitch`'s reason); absent unless `state` is pending, and when the host names no reason." }
+        pending_report: { type: string, pattern: "^[A-Za-z0-9_-]{1,64}$", description: "(0.26.0) The diagnostic report that explains why the node is pending (a failed start's, say; the pending `NodeSwitch`'s `NodePending.ReportID`), one `GET /node/diagnostic-reports/{report}` serves from the host's report source while the node is pending; absent unless `state` is pending and the host names one." }
+        pending_since: { type: string, format: date-time, description: "Since when the node is pending, as the host counts it (0.23.0); present exactly when `state` is pending." }
         listening: { type: boolean }
         listen_addr: { type: string }
         healthy: { type: boolean, description: Absent when the node runs no health probe. }
@@ -16804,6 +17986,7 @@ components:
         csrf_token: { type: string, description: The admin token of token mode; absent when the host decides admin rights. }
         admin: { type: boolean, description: "Whether the host's admin check admits this request (0.6.0); present when the host decides admin rights, absent in token mode, where `csrf_token` says it." }
         admin_secret: { type: boolean, description: "True when admin rights take the host's admin secret (0.18.0, Options.AdminSecret): the page asks the user for it and sends it in `X-Fabric-UI-Token`; `admin` says whether this request carried it. Absent otherwise." }
+        issue_url: { type: string, description: "Where the host files an issue about a diagnostic report (0.24.0, Options.IssueURL): a URL in which `{title}` and `{body}` stand for the URL-encoded title and text; the page offers \"Open issue\" only with it. Absent when the host names none." }
         node_registry: { type: boolean, description: "Whether the host keeps a node registry (0.6.0): `POST /nodes` creates a node and a `managed` node can be renamed and deleted. Absent without one." }
         config: { $ref: "#/components/schemas/NodeConfig" }
         attestation_error: { type: string, description: "Why the node's attestation files did not load (0.7.0, go-fabric `Node.AttestationError`): the node runs on the test chain and refuses every commissioning until the files are fixed and a new node is built. Absent when the files loaded, named nothing, or without a node." }
@@ -16831,13 +18014,26 @@ components:
           required: [level, level_origin, profiles, extensions, assembled, withheld_count, warning_count, changed_count]
           properties:
             level: { type: string, description: "The specification level the surface is composed at (go-fabric surface.Report.Level), e.g. \"1.6.1\"." }
-            level_origin: { type: string, description: "\"explicit\", \"profile <name>[, <name>…]\" or \"pin\" (surface.Report.LevelOrigin)." }
+            level_origin: { $ref: "#/components/schemas/SurfaceLevelOrigin" }
             profiles: { type: array, items: { type: string }, description: "The selected controller profiles, sorted." }
             extensions: { type: array, items: { type: string }, description: "The enabled ahead-of-matter.js register IDs without the retired ones, sorted." }
             assembled: { type: boolean, description: "The report reads the assembled topology (after the first assembly)." }
             withheld_count: { type: integer, description: "Elements the level policy withheld an endpoint for." }
             warning_count: { type: integer, description: "Warn decisions: elements a policy keeps and flags (surface.Warn)." }
             changed_count: { type: integer, description: "Surface changes announced in this process (ConfigurationVersion raised)." }
+    NodeState:
+      type: string
+      enum: [disabled, pending, running]
+      description: |
+        The node's state (0.23.0). `disabled`: the host serves no node for
+        it (`enabled` false). `pending`: the host has not started the node
+        yet (a pending `NodeSwitch`), for `pending_reason` since
+        `pending_since`; the node routes that read the node answer 503
+        `node_pending` with the reason, the selection routes and the node
+        stream are served, and the stream ends when the node starts, so a
+        page reads the status again on its reconnection. `running`: the
+        node is served. A node may go from running back to pending (an
+        erase, until the new node started).
     NodeWarning:
       type: object
       required: [code, message]
@@ -17188,6 +18384,174 @@ components:
         events:
           type: array
           items: { $ref: "#/components/schemas/DiagnosticEvent" }
+    DiagnoseRequest:
+      type: object
+      description: "An on-demand diagnosis (0.24.0). The controller takes `kind` and `node_id_hex`; the node family `fabric_index`, `endpoint`, `since` and, for a requestor of its OTA provider, `node_id_hex`."
+      required: [kind]
+      properties:
+        kind: { $ref: "#/components/schemas/NodeDiagnoseKind" }
+        node_id_hex: { type: string, pattern: "^[0-9A-Fa-f]{1,16}$", description: "The controller's commissioned node (reachability, update; required there); on a node, with fabric_index, the requestor of its own OTA provider (update)." }
+        fabric_index: { type: integer, minimum: 1, maximum: 254, description: "A node's reachability report's fabric (required there), and the fabric of an update's requestor." }
+        endpoint: { type: integer, minimum: 0, maximum: 65534, description: A node's command report's endpoint (required there). }
+        since: { type: string, format: date-time, description: "A node's command report: only the requests since then (the time the user acted); absent is the whole record." }
+    DiagnosticReport:
+      type: object
+      description: |
+        A diagnostic report of schema `go-fabric.diagreport/v1` in
+        go-fabric's own JSON encoding (diagreport.Report.JSON), passed
+        through as go-fabric renders it (0.24.0). The members below are
+        what the pages read; a report carries more — the environment, the
+        kind's body (`pairing`, `commissionee`, `reachability`,
+        `composition`, `command`, `ota`, `camera`, `startup`), the
+        messages and the log — and a reader keeps what it does not know.
+        go-fabric's diagnostic-reports guide describes every member.
+      required: [schema, kind, variant, id, role, start, end, outcome, diagnosis, steps]
+      additionalProperties: true
+      properties:
+        schema: { type: string, description: "go-fabric.diagreport/v1; a reader that finds another value does not read the report as this one." }
+        kind: { type: string }
+        variant: { $ref: "#/components/schemas/NodeReportVariant" }
+        id: { type: string }
+        role: { type: string }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        outcome: { type: string }
+        error: { type: string }
+        diagnosis: { $ref: "#/components/schemas/ReportDiagnosis" }
+        steps:
+          type: ["array", "null"]
+          items: { $ref: "#/components/schemas/ReportStep" }
+        findings:
+          type: array
+          items: { $ref: "#/components/schemas/ReportFinding" }
+        fabrics:
+          type: array
+          items: { $ref: "#/components/schemas/ReportFabric" }
+        sections:
+          type: array
+          items: { $ref: "#/components/schemas/ReportSection" }
+        compact: { type: boolean, description: "The messages and the log were dropped: a successful attempt is kept so." }
+        truncated:
+          type: array
+          items:
+            type: object
+            required: [section, dropped]
+            properties:
+              section: { type: string }
+              dropped: { type: integer }
+    DiagnosticReportList:
+      type: object
+      required: [reports]
+      properties:
+        reports:
+          type: array
+          description: Newest first.
+          items: { $ref: "#/components/schemas/DiagnosticReportSummary" }
+        diagnose_kinds:
+          type: array
+          description: "The host's own kinds the report source cuts on demand beside go-fabric's (0.25.0), in the host's order: a `DiagnoseRequest.kind` the family's `POST` accepts. go-fabric's own kinds are never listed; absent when the source declares none."
+          items: { type: string, pattern: "^[a-z][a-z0-9-]{0,31}$" }
+    DiagnosticReportSummary:
+      type: object
+      description: "The head of a kept diagnostic report (0.24.0): go-fabric's diagreport.Summary with what the report says of its peer."
+      required: [id, kind, role, start, end, outcome]
+      properties:
+        id: { type: string }
+        kind: { type: string, description: "The operation: pairing, reachability, composition, command, ota, camera, startup; a later go-fabric may add one." }
+        role: { type: string, description: "controller, or device for a node's own report." }
+        start: { type: string, format: date-time }
+        end: { type: string, format: date-time }
+        outcome: { type: string, description: "succeeded, failed or cancelled." }
+        code: { type: string, description: "The diagnosis's stable code (go-fabric diagreport.Code); absent when nothing needs explaining." }
+        responsibility: { type: string, description: "Who acts first: user, environment, device, vendor, module, host, open, none." }
+        summary: { type: string, description: "The diagnosis's sentence in English, go-fabric's default text; a page translates by `code`." }
+        trigger: { type: string, description: "Why the report was cut (on-demand, offline, fabric-removed, start, self-test, update-ended, host-failure, session-ended, start-failed); absent for a pairing." }
+        vendor_id: { type: integer, minimum: 0, maximum: 65535 }
+        product_id: { type: integer, minimum: 0, maximum: 65535 }
+        node_id_hex: { type: string, description: "The peer node: on the controller the commissioned node a reachability, update or camera report is about; on a node the requestor of its own OTA provider. Absent for none." }
+        fabric_index: { type: integer, minimum: 1, maximum: 254, description: The fabric the report concerns; absent for none. }
+        endpoint: { type: integer, minimum: 0, maximum: 65534, description: A command report's endpoint. }
+    ReportDiagnosis:
+      type: object
+      description: "What go-fabric's classifier read from the report: a stable code, who acts on it, its English default sentence, the guided steps with stable ids, the evidence; empty when nothing needs explaining."
+      additionalProperties: true
+      properties:
+        code: { type: string }
+        responsibility: { type: string }
+        shared: { type: string, description: "Who shares the responsibility, when someone does." }
+        summary: { type: string }
+        steps:
+          type: array
+          items: { $ref: "#/components/schemas/ReportHint" }
+        evidence: { type: array, items: { type: string } }
+        likely: { type: boolean, description: "The verdict rests on a correlation the signal does not prove: likely, never certain." }
+    ReportFabric:
+      type: object
+      description: A fabric the report concerns, mapped to its ecosystem.
+      additionalProperties: true
+      properties:
+        index: { type: integer }
+        fabric_id: { type: string }
+        admin_vendor_id: { type: integer }
+        root_vendor_id: { type: integer }
+        ecosystem: { type: string }
+        own: { type: boolean }
+    ReportFinding:
+      type: object
+      description: The result of an active probe beside the diagnosis.
+      required: [probe, ok]
+      additionalProperties: true
+      properties:
+        probe: { type: string }
+        ok: { type: boolean }
+        diagnosis: { $ref: "#/components/schemas/ReportDiagnosis" }
+    ReportHint:
+      type: object
+      required: [id, text]
+      properties:
+        id: { type: string, description: A guided step's stable id; a page translates by it. }
+        text: { type: string, description: The step in English. }
+    ReportSection:
+      type: object
+      description: A section the host added to the report.
+      required: [source, title]
+      properties:
+        source: { type: string }
+        title: { type: string }
+        attrs:
+          type: array
+          items:
+            type: object
+            required: [key, value]
+            properties:
+              key: { type: string }
+              value: { type: string }
+        text: { type: string }
+        ref:
+          type: object
+          description: "(0.26.0) The host's own report about the same operation (go-fabric diagreport.SectionRef). path is relative to the host's base: no scheme, no leading slash, no dot segment, no query; segments of letters, digits and ._~- (go-fabric drops any other path). In the public variant an id shaped like a random report id stays and any other is hashed, and the path keeps the segments that are the id or carry no digit."
+          required: [id]
+          properties:
+            id: { type: string }
+            path: { type: string, pattern: "^[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*$", maxLength: 256 }
+    ReportStep:
+      type: object
+      description: One step of the operation's timeline.
+      required: [number, sub, name, start, duration_ms, result]
+      additionalProperties: true
+      properties:
+        number: { type: integer }
+        sub: { type: integer }
+        name: { type: string }
+        start: { type: string, format: date-time }
+        duration_ms: { type: integer, format: int64 }
+        result: { type: string, description: "running, succeeded, failed or skipped." }
+        error:
+          type: object
+          additionalProperties: true
+          properties:
+            text: { type: string }
+            kinds: { type: array, items: { type: string } }
     Column:
       type: object
       required: [key, label, filter]
@@ -17355,13 +18719,52 @@ components:
         effective: { $ref: "#/components/schemas/SurfaceEffective" }
         extensions: { type: array, items: { type: string }, description: 'The enabled ahead-of-matter.js register IDs without the retired ones, sorted.' }
         level: { type: string, description: 'The specification level the surface is composed at.' }
-        level_origin: { type: string, description: '"explicit", "profile <name>[, <name>…]" or "pin".' }
+        level_origin: { $ref: "#/components/schemas/SurfaceLevelOrigin" }
         policies: { type: string, description: 'The digest of the policies, 64 hex digits.' }
         profiles: { type: array, items: { type: string }, description: 'The selected controller profiles, sorted.' }
         withheld:
           type: array
           description: The elements the level policy withheld an endpoint for.
           items: { $ref: "#/components/schemas/SurfaceElement" }
+    SurfaceLevelOrigin:
+      type: object
+      description: Where the report's level comes from (go-fabric surface.LevelOrigin, surface/profile.go wireLevelOrigin).
+      required: [kind]
+      properties:
+        kind: { $ref: "#/components/schemas/SurfaceLevelOriginKind" }
+        profiles: { type: array, items: { type: string }, description: 'The selected profiles that set the level, sorted; present only for the kind "profile".' }
+    SurfaceReason:
+      type: object
+      description: Why a policy judged an element as it did (go-fabric surface.Reason, surface/reason.go wireReason); {} for a silent keep. A reader branches on `code`; the page renders the text.
+      properties:
+        code: { $ref: "#/components/schemas/SurfaceReasonCode" }
+        detail: { type: string, description: 'What the code names: a host policy''s own text ("custom"), the register row ("extension-not-enabled"), the level ("absent-at-level", "withheld"), "<profile>: <reason> (<source>)" ("profile-remove"), the matching rules ("profile-warn"), the overruled reason''s detail ("mandatory-at-pin").' }
+        overruled: { $ref: "#/components/schemas/SurfaceReasonOverruled" }
+    SurfaceState:
+      type: object
+      description: How one side of an element change has the element (go-fabric surface.State, surface/change.go wireState).
+      required: [present]
+      properties:
+        present: { type: boolean, description: 'The element is there; false on the side where it is new or gone.' }
+        revisions: { type: array, items: { type: integer }, description: 'A device type''s entries'' revisions in DeviceTypeList order, or a cluster''s ClusterRevision; absent otherwise.' }
+        positions: { type: array, items: { type: integer }, description: 'The positions in DeviceTypeList of a device type''s entries when only their order moved; absent otherwise.' }
+        list: { $ref: "#/components/schemas/SurfaceStateList" }
+    SurfaceLevelOriginKind:
+      type: string
+      enum: [pin, explicit, profile]
+      description: '"pin": neither an explicit level nor a selected profile sets it; "explicit": the policies'' level; "profile": the selected profiles in `profiles`. Named here, inline in go-fabric-ui''s contract, so generated clients keep a stable name.'
+    SurfaceReasonCode:
+      type: string
+      enum: [custom, extension-not-enabled, absent-at-level, withheld, feature-set-invalid, surface-change-signal, server-internal, profile-remove, profile-warn, mandatory-at-pin]
+      description: 'The code of a surface reason; absent for no reason. Named here, inline in go-fabric-ui''s contract, so generated clients keep a stable name.'
+    SurfaceReasonOverruled:
+      type: string
+      enum: [custom, extension-not-enabled, absent-at-level, withheld, feature-set-invalid, surface-change-signal, server-internal, profile-remove, profile-warn]
+      description: 'For "mandatory-at-pin" only: the code of the removing policy''s reason, whose detail is `detail`. Named here, inline in go-fabric-ui''s contract.'
+    SurfaceStateList:
+      type: string
+      enum: [accepted, generated]
+      description: 'The command list a command change is about; absent for another kind. Named here, inline in go-fabric-ui''s contract.'
     SurfaceEffective:
       type: object
       description: go-fabric surface.Surface (surface/surface.go wireSurface).
@@ -17427,7 +18830,7 @@ components:
         mandatory: { type: boolean }
         origin: { $ref: "#/components/schemas/NodeSurfaceElementOrigin" }
         policy: { type: string, description: 'The policy''s name: "level", "reference", "profile:<name>" or a host''s own.' }
-        reason: { type: string, description: 'Empty for a silent keep.' }
+        reason: { $ref: "#/components/schemas/SurfaceReason" }
         reference: { type: string }
         verdict: { $ref: "#/components/schemas/NodeSurfaceVerdict" }
     SurfaceChange:
@@ -17448,8 +18851,8 @@ components:
       description: One element-level difference (surface.Change).
       required: [after, before, cluster, endpoint, id, kind]
       properties:
-        after: { type: string, description: 'The element''s state after ("revision 6", "set", "served", "accepted", "generated"); "" when it is gone.' }
-        before: { type: string, description: 'The state before; "" when it is new.' }
+        after: { $ref: "#/components/schemas/SurfaceState" }
+        before: { $ref: "#/components/schemas/SurfaceState" }
         cluster: { type: string }
         endpoint: { type: string }
         id: { type: string }
@@ -17469,6 +18872,10 @@ components:
         parent_endpoint_id: { type: integer, description: The endpoint whose parts list names this one; absent for the root and top-level endpoints. }
         name: { type: string, description: "The device type's name as the controller names the endpoint." }
         reachable: { type: boolean, description: BridgedDeviceBasicInformation Reachable where the endpoint serves it; true elsewhere. }
+        serial_number: { type: string, description: "BridgedDeviceBasicInformation SerialNumber, where the endpoint serves it (0.22.0); absent when it does not or the value is empty." }
+        node_label: { type: string, description: "BridgedDeviceBasicInformation NodeLabel, where the endpoint serves it (0.22.0); absent when it does not or the value is empty." }
+        product_name: { type: string, description: "BridgedDeviceBasicInformation ProductName, where the endpoint serves it (0.22.0); absent when it does not or the value is empty." }
+        unique_id: { type: string, description: "BridgedDeviceBasicInformation UniqueID, where the endpoint serves it (0.22.0); absent when it does not or the value is empty." }
         device_types:
           type: array
           description: The Descriptor's DeviceTypeList in its order.
@@ -17630,6 +19037,18 @@ components:
       type: string
       description: "pairing, session and discovery on both families; reachability, icd, ota and camera on the controller's trace (0.9.0)."
       enum: [pairing, session, discovery, reachability, icd, ota, camera]
+    NodeDiagnoseKind:
+      type: string
+      description: "The on-demand diagnoses a node or a controller cuts (0.24.0); the controller cuts `reachability`, `update` and `startup`. go-fabric-ui (0.25.0) also accepts a host's own kind its report source declares (`DiagnosticReportList.diagnose_kinds`); this daemon declares none, so any other kind is 400."
+      enum: [reachability, composition, command, update, startup]
+    NodeReportVariant:
+      type: string
+      description: "public: every identifier replaced, fit for a public issue; full: as recorded, no secret but every identifier (0.24.0)."
+      enum: [public, full]
+    NodeReportFormat:
+      type: string
+      description: "json: the report of schema go-fabric.diagreport/v1; markdown: its issue text (0.24.0)."
+      enum: [json, markdown]
     NodeSessionTransport:
       type: string
       description: "The session's carrier (0.9.0); the controller's sessions only, absent when unknown."
