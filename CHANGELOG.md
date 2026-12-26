@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-26
+
 Tracks the daemon's API 21.19.0 (openccu-loom 0.124.0), up from 20.4.0.
 
 ### Changed
