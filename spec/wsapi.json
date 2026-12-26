@@ -1,5 +1,5 @@
 {
- "version": "2.2",
+ "version": "3.0",
  "envelope": {
   "description": "Shape of every WebSocket frame the daemon emits — both command replies and broadcasts. The `payload` member is replaced per-frame; broadcast entries below name the OpenAPI schema (in assets/openapi.yaml under components.schemas) that pins its structure.",
   "fields": {
@@ -56,9 +56,6 @@
    "central.reconcile",
    "ccu.throttle_stats",
    "ccu.device_statistics",
-   "incidents.list",
-   "incidents.get",
-   "incidents.clear",
    "service_messages.disable",
    "service_messages.suppressed",
    "service_messages.unsuppress",
@@ -133,7 +130,7 @@
     "kind": "string?"
    },
    "category": "ccu",
-   "description": "Clear CCU-derivable caches scoped by kind (global/central/interface/device) and trigger a re-pull. Omitting kind defaults to global. Mirrors Python ws_clear_cache (websocket_api.py:1885).",
+   "description": "Clear CCU-derivable caches scoped by kind (global/central/interface/device) and trigger a re-pull. Omitting kind defaults to global.",
    "name": "ccu.cache_clear",
    "result": {
     "centrals_reinit": "array",
@@ -146,12 +143,12 @@
   },
   {
    "category": "ccu",
-   "description": "Return per-interface device statistics: total, unreachable, and firmware-updatable counts plus grand totals. Mirrors Python ws_get_device_statistics (V8-N11).",
+   "description": "Return per-interface device statistics: total, unreachable, and firmware-updatable counts plus grand totals.",
    "name": "ccu.device_statistics"
   },
   {
    "category": "ccu",
-   "description": "Return service-message count and alarm-message count from hub data points. Mirrors Python ws_get_hub_data (websocket_api.py:2052).",
+   "description": "Return service-message count and alarm-message count from hub data points.",
    "name": "ccu.get_hub_data"
   },
   {
@@ -161,12 +158,12 @@
   },
   {
    "category": "ccu",
-   "description": "Return RSSI, reachability, and low-battery state for every known device. Mirrors Python ws_get_signal_quality (websocket_api.py:2158).",
+   "description": "Return the signal strength, reachability and low-battery state of every known device: `{devices: [{address, name, model, interface_id, is_reachable, signal_strength, low_battery}]}`. `signal_strength` is RSSI_DEVICE in dBm; it and `low_battery` are null for a device that does not report them.",
    "name": "ccu.get_signal_quality"
   },
   {
    "category": "ccu",
-   "description": "Trigger a CCU-side channel-config reload for the addressed channel: re-pull paramset descriptions (VALUES/MASTER/LINK) + MASTER values and refresh the channel's data points. Mirrors Channel.reload_channel_config (model/device.py:1448).",
+   "description": "Trigger a CCU-side channel-config reload for the addressed channel: re-pull paramset descriptions (VALUES/MASTER/LINK) + MASTER values and refresh the channel's data points.",
    "name": "ccu.reload_channel_config",
    "args": {
     "channel_address": "string"
@@ -174,7 +171,7 @@
   },
   {
    "category": "ccu",
-   "description": "Trigger a CCU-side device-config reload for the addressed device. Mirrors Python ws_panel_reload_device_config (websocket_api.py:2285). Closes parity_audit gap L-7002.",
+   "description": "Trigger a CCU-side device-config reload for the addressed device.",
    "name": "ccu.reload_device_config",
    "args": {
     "device_address": "string"
@@ -182,7 +179,7 @@
   },
   {
    "category": "ccu",
-   "description": "Return per-interface command-throttle diagnostics (in_flight, waiting, burst_downgrades, waited_for_burst_slot). Mirrors Python ws_get_command_throttle_stats (V8-N9).",
+   "description": "Return per-interface command-throttle diagnostics (in_flight, waiting, burst_downgrades, waited_for_burst_slot).",
    "name": "ccu.throttle_stats"
   },
   {
@@ -197,7 +194,7 @@
     "device_address": "string?"
    },
    "category": "central",
-   "description": "Enable CCU click-event forwarding. Without channel every press-event channel of the device is switched on; with channel (a channel address) only that single channel is touched. Mirrors Python create_central_links.",
+   "description": "Enable CCU click-event forwarding. Without channel every press-event channel of the device is switched on; with channel (a channel address) only that single channel is touched.",
    "name": "central.create_links",
    "result": {
     "failed": "integer",
@@ -237,7 +234,7 @@
     "device_address": "string?"
    },
    "category": "central",
-   "description": "Tear down CCU click-event forwarding. Without channel the whole device is switched off; with channel (a channel address) only that single channel is touched. Mirrors Python remove_central_links.",
+   "description": "Tear down CCU click-event forwarding. Without channel the whole device is switched off; with channel (a channel address) only that single channel is touched.",
    "name": "central.remove_links",
    "result": {
     "failed": "integer",
@@ -263,7 +260,7 @@
   },
   {
    "category": "central",
-   "description": "Server-pushed: the set of features a central offers changed (its first bring-up resolved the system, or the daemon's credential gained or lost a scope). Carries the complete current set keyed by feature, each with available, reason, and scope or addon, so the UI shows or hides what the central can do without polling /system/ccu.",
+   "description": "Server-pushed: the set of features a central offers changed (its first bring-up resolved the system, or the daemon's credential gained or lost a scope). Carries the complete current set keyed by feature, each with available, reason, scope or addon, delivery, poll_interval_s and the unlock hints, plus the central's feature-catalog variant, so the UI shows or hides what the central can do without polling /system/ccu. A probe result (hub.sysvars.push) publishes it too.",
    "kind": "broadcast",
    "name": "central.features_changed",
    "topic": "central.{name}.features",
@@ -276,7 +273,7 @@
   },
   {
    "category": "change_history",
-   "description": "Clear (truncate) the persisted paramset-write history log. Mirrors Python ws_clear_change_history (V8-N16).",
+   "description": "Clear (truncate) the persisted paramset-write history log.",
    "name": "change_history.clear"
   },
   {
@@ -290,7 +287,7 @@
   },
   {
    "category": "config",
-   "description": "Trigger a CCU-side channel-config reload for the addressed channel: re-pull paramset descriptions (VALUES/MASTER/LINK) + MASTER values and refresh the channel's data points. Mirrors Channel.reload_channel_config (model/device.py:1448).",
+   "description": "Trigger a CCU-side channel-config reload for the addressed channel: re-pull paramset descriptions (VALUES/MASTER/LINK) + MASTER values and refresh the channel's data points.",
    "name": "config.reload_channel_config",
    "args": {
     "channel_address": "string"
@@ -298,7 +295,7 @@
   },
   {
    "category": "config",
-   "description": "Trigger a CCU-side device-config reload for the addressed device. Mirrors Python ws_reload_device_config (websocket_api.py:1735). Closes parity_audit gap L-7002.",
+   "description": "Trigger a CCU-side device-config reload for the addressed device.",
    "name": "config.reload_device_config",
    "args": {
     "device_address": "string"
@@ -426,7 +423,7 @@
   },
   {
    "category": "devices",
-   "description": "Put a single device into pairing install-mode for a given duration.",
+   "description": "Put a single device into pairing install-mode for a given duration. A device on BidCos-Wired answers bad_request: that bus has no pairing window, use install_mode.search.",
    "name": "device.install_mode",
    "args": {
     "address": "string",
@@ -627,6 +624,14 @@
    "payload": "DeviceMetadataChangedPayload"
   },
   {
+   "category": "devices",
+   "description": "Server-pushed: a device's firmware record changed — the installed version (an update completed), the version the CCU offers, or the update state. Rides the device.{address}.lifecycle topic like device.created; subscribers route by envelope `type`. The payload carries the record before and after in the shape the device summary serves as `firmware`, so a client updates its update entity without re-reading the device.",
+   "kind": "broadcast",
+   "name": "device.firmware_changed",
+   "topic": "device.{address}.lifecycle",
+   "payload": "DeviceFirmwareChangedPayload"
+  },
+  {
    "category": "firmware",
    "description": "Report the current and available firmware versions and pending update status. Targets one CCU: `central_name` selects it, and may be omitted only when a single central is configured — with several the command is rejected rather than resolved against an arbitrary one.",
    "name": "firmware.info",
@@ -636,7 +641,7 @@
   },
   {
    "category": "firmware",
-   "description": "Force-refresh the firmware cache from the CCU (re-fetch available firmware metadata). Mirrors Python ws_refresh_firmware_data (V8-N13).",
+   "description": "Force-refresh the firmware cache from the CCU (re-fetch available firmware metadata).",
    "name": "firmware.refresh"
   },
   {
@@ -840,21 +845,6 @@
    "payload": "HubSystemUpdateChangedPayload"
   },
   {
-   "category": "incidents",
-   "description": "Clear all entries from the incident store. Mirrors Python ws_clear_incidents (V8-N17).",
-   "name": "incidents.clear"
-  },
-  {
-   "category": "incidents",
-   "description": "Alias for incidents.list kept for Python ws_get_incidents name parity (L12). Returns the same payload as incidents.list.",
-   "name": "incidents.get"
-  },
-  {
-   "category": "incidents",
-   "description": "Return all stored diagnostic incidents ordered by last_seen descending. Mirrors Python ws_get_incidents (L12).",
-   "name": "incidents.list"
-  },
-  {
    "category": "inbox",
    "description": "Promote a paired-but-unconfigured inbox device into the active device set. A device parked by delay_new_device_creation is materialised at the same time. Optional first-time configuration (name, include_channels, rooms, functions) is applied best-effort right after the accept; omit them to only accept.",
    "name": "inbox.accept",
@@ -876,7 +866,7 @@
   },
   {
    "category": "install_mode",
-   "description": "Close the pairing window for the named interface. `interface_id` accepts either the bare interface type (\"HmIP-RF\") or the composite `<central>-<interface>` id other commands publish (e.g. devices.list, ccu.get_signal_quality); both resolve to the same pairing window. Targets one CCU: `central_name` selects it, and may be omitted only when a single central is configured — with several the command is rejected rather than resolved against an arbitrary one.",
+   "description": "Close the pairing window for the named interface. `interface_id` accepts either the bare interface type (\"HmIP-RF\") or the composite `<central>-<interface>` id other commands publish (e.g. devices.list, ccu.get_signal_quality); both resolve to the same pairing window. BidCos-Wired answers bad_request: it has no pairing window, use install_mode.search. Targets one CCU: `central_name` selects it, and may be omitted only when a single central is configured — with several the command is rejected rather than resolved against an arbitrary one.",
    "name": "install_mode.disable",
    "args": {
     "interface_id": "string",
@@ -889,7 +879,7 @@
   },
   {
    "category": "install_mode",
-   "description": "Scan the wired bus (BidCos-Wired) for new devices; returns the count found (they join the inbox for acceptance). Targets one CCU: `central_name` selects it, and may be omitted only when a single central is configured — with several the command is rejected rather than resolved against an arbitrary one. `central` is accepted as a deprecated alias for `central_name`.",
+   "description": "Scan the wired bus (BidCos-Wired) for new devices; returns the count found (they join the inbox for acceptance). `interface_id` accepts either the bare interface type (\"BidCos-Wired\") or the composite `<central>-<interface>` id other commands publish. Targets one CCU: `central_name` selects it, and may be omitted only when a single central is configured — with several the command is rejected rather than resolved against an arbitrary one. `central` is accepted as a deprecated alias for `central_name`.",
    "name": "install_mode.search",
    "args": {
     "interface_id": "string",
@@ -903,7 +893,7 @@
   },
   {
    "category": "install_mode",
-   "description": "Open the pairing window for the named interface for a given duration in seconds. Passing sgtin + key (together) requests the keyserver-less HmIP LOCAL teach-in restricted to that one device. `interface_id` accepts either the bare interface type (\"HmIP-RF\") or the composite `<central>-<interface>` id other commands publish (e.g. devices.list, ccu.get_signal_quality); both resolve to the same pairing window. Targets one CCU: `central_name` selects it, and may be omitted only when a single central is configured — with several the command is rejected rather than resolved against an arbitrary one.",
+   "description": "Open the pairing window for the named interface for a given duration in seconds. Passing sgtin + key (together) requests the keyserver-less HmIP LOCAL teach-in restricted to that one device. `interface_id` accepts either the bare interface type (\"HmIP-RF\") or the composite `<central>-<interface>` id other commands publish (e.g. devices.list, ccu.get_signal_quality); both resolve to the same pairing window. BidCos-Wired answers bad_request: it has no pairing window, use install_mode.search. Targets one CCU: `central_name` selects it, and may be omitted only when a single central is configured — with several the command is rejected rather than resolved against an arbitrary one.",
    "name": "install_mode.enable",
    "args": {
     "interface_id": "string",
@@ -944,7 +934,7 @@
   },
   {
    "category": "links",
-   "description": "Return the form schema (descriptions + current values) for a link paramset between sender and receiver. Mirrors Python ws_get_link_form_schema (websocket_api.py:1057).",
+   "description": "Return the form schema (descriptions + current values) for a link paramset between sender and receiver.",
    "name": "links.get_form_schema",
    "args": {
     "interface_id": "string",
@@ -954,7 +944,7 @@
   },
   {
    "category": "links",
-   "description": "Return available easymode profiles for a link between sender and receiver channel types. Mirrors Python ws_get_link_profiles (websocket_api.py:1123). Stub until Phase-11.",
+   "description": "Return available easymode profiles for a link between sender and receiver channel types.",
    "name": "links.get_profiles",
    "args": {
     "interface_id": "string?",
@@ -973,7 +963,7 @@
   },
   {
    "category": "links",
-   "description": "Read the LINK paramset on the given channel keyed by the peer channel address. Mirrors Python ws_get_link_paramset (websocket_api.py:1313). Closes parity_audit gap G-03.",
+   "description": "Read the LINK paramset on the given channel keyed by the peer channel address.",
    "name": "links.get_paramset",
    "args": {
     "address": "string",
@@ -1052,7 +1042,7 @@
   },
   {
    "category": "paramsets",
-   "description": "Copy a paramset (VALUES or MASTER) from a source channel to a target channel by reading + writing the values. Distinct from links.copy (peer-to-peer link-entry copy). Mirrors Python ws_copy_paramset (websocket_api.py:916). Closes parity_audit gap L-7015.",
+   "description": "Copy a paramset (VALUES or MASTER) from a source channel to a target channel by reading + writing the values. Distinct from links.copy (peer-to-peer link-entry copy).",
    "name": "paramset.copy",
    "args": {
     "source_channel_address": "string",
@@ -1072,7 +1062,7 @@
   },
   {
    "category": "paramsets",
-   "description": "Auto-detect a parameter value from the device via determine_parameter. Mirrors Python ws_determine_parameter (websocket_api.py:2556). Stub until Phase-11.",
+   "description": "Have the device establish one parameter itself through the CCU's determineParameter operation, for example the load calibration of a dimmer. This starts a run on the device, so it needs the operator role. value is null when the CCU answers without one; read the paramset again in that case.",
    "name": "paramset.determine",
    "args": {
     "interface_id": "string",
@@ -1082,7 +1072,7 @@
   },
   {
    "category": "paramsets",
-   "description": "Return the form schema (descriptions + grouping) for a channel paramset. Mirrors Python ws_get_form_schema (websocket_api.py:252). Closes parity_audit gap G-27.",
+   "description": "Return the form schema (descriptions + grouping) for a channel paramset.",
    "name": "paramset.form_schema",
    "args": {
     "address": "string",
@@ -1156,7 +1146,7 @@
   },
   {
    "category": "recording",
-   "description": "Start the diagnostic RPC session recorder across all centrals (clears prior data). Mirrors Python record_session (start).",
+   "description": "Start the diagnostic RPC session recorder across all centrals (clears prior data).",
    "name": "recording.start",
    "result": {
     "recording": "boolean"
@@ -1172,7 +1162,7 @@
   },
   {
    "category": "recording",
-   "description": "Stop the diagnostic RPC session recorder across all centrals. Mirrors Python record_session (stop).",
+   "description": "Stop the diagnostic RPC session recorder across all centrals.",
    "name": "recording.stop",
    "result": {
     "recording": "boolean"
@@ -1189,7 +1179,7 @@
   },
   {
    "category": "schedules",
-   "description": "Copy a single climate profile from a source channel/profile to a target channel/profile. Mirrors Python copy_schedule_profile.",
+   "description": "Copy a single climate profile from a source channel/profile to a target channel/profile.",
    "name": "schedules.climate.copy_profile",
    "args": {
     "source_channel_address": "string",
@@ -1217,7 +1207,7 @@
   },
   {
    "category": "schedules",
-   "description": "Copy the whole week schedule from a source device to a target device (channels auto-resolved). Mirrors Python copy_schedule.",
+   "description": "Copy the whole week schedule from a source device to a target device (channels auto-resolved).",
    "name": "schedules.copy",
    "args": {
     "source_device_address": "string",
@@ -1252,12 +1242,12 @@
   },
   {
    "category": "schedules",
-   "description": "List all devices that expose a weekly schedule (week-profile data point). Mirrors Python ws_list_schedule_devices (websocket_api.py:1491).",
+   "description": "List all devices that expose a weekly schedule (week-profile data point).",
    "name": "schedules.list_devices"
   },
   {
    "category": "schedules",
-   "description": "Enable or disable the weekly program on a device. Mirrors Python ws_set_schedule_enabled (websocket_api.py:1698). Stub until Phase-11.",
+   "description": "Enable or disable the weekly program on a device.",
    "name": "schedules.set_enabled",
    "args": {
     "device_address": "string",
@@ -1348,7 +1338,15 @@
   },
   {
    "category": "system",
-   "description": "Return the effective role and permissions for the authenticated user. Mirrors Python ws_get_user_permissions (websocket_api.py:2727).",
+   "description": "Server-pushed: a diagnosis of a central opened, changed its code or placeholders, or cleared (ADR 0098). The payload is the diagnosis itself, as GET /diagnoses lists it. There is no list command: a client reads the open set from GET /diagnoses and reconciles against it, so a frame missed across a reconnect costs nothing.",
+   "kind": "broadcast",
+   "name": "diagnosis.changed",
+   "topic": "system.{central}.diagnoses",
+   "payload": "Diagnosis"
+  },
+  {
+   "category": "system",
+   "description": "Return the effective role and permissions for the authenticated user.",
    "name": "system.user_permissions"
   },
   {
@@ -1387,7 +1385,7 @@
   },
   {
    "category": "sysvars",
-   "description": "Force re-pull the CCU system-variable catalogue into the hub model. Optional central_name scopes the refresh to one CCU. Mirrors Python fetch_system_variables.",
+   "description": "Force re-pull the CCU system-variable catalogue into the hub model. Optional central_name scopes the refresh to one CCU.",
    "name": "sysvars.fetch",
    "args": {
     "central_name": "string"
@@ -1474,6 +1472,7 @@
    "kind": "broadcast",
    "name": "node.fabric_added",
    "topic": "node.fabric_added",
+   "audience": "admin",
    "payload": "FabricEvent"
   },
   {
@@ -1482,6 +1481,7 @@
    "kind": "broadcast",
    "name": "node.fabric_removed",
    "topic": "node.fabric_removed",
+   "audience": "admin",
    "payload": "FabricEvent"
   },
   {
@@ -1506,6 +1506,7 @@
    "kind": "broadcast",
    "name": "node.endpoints_changed",
    "topic": "node.endpoints_changed",
+   "audience": "admin",
    "payload": "NodeEndpointsChangedPayload"
   },
   {
@@ -1514,6 +1515,7 @@
    "kind": "broadcast",
    "name": "node.exposure_changed",
    "topic": "node.exposure_changed",
+   "audience": "admin",
    "payload": "ExposureEvent"
   },
   {
@@ -1522,7 +1524,17 @@
    "kind": "broadcast",
    "name": "node.surface_changed",
    "topic": "node.surface_changed",
+   "audience": "admin",
    "payload": "SurfaceChangedEvent"
+  },
+  {
+   "category": "node",
+   "description": "Server-pushed: the node kept a diagnostic report — a commissioning attempt, a reachability, composition, command, update or startup report, cut on its own or by POST /api/v1/node/diagnostic-reports. Payload: the report's head as GET /api/v1/node/diagnostic-reports lists it; the report itself stays behind the admin-gated GET /api/v1/node/diagnostic-reports/{report}.",
+   "kind": "broadcast",
+   "name": "node.diagnostic_report",
+   "topic": "node.diagnostic_report",
+   "audience": "admin",
+   "payload": "DiagnosticReportSummary"
   },
   {
    "category": "alarm_panel",
@@ -1544,7 +1556,7 @@
   },
   {
    "category": "alarm_panel",
-   "description": "Disarm an alarm zone.",
+   "description": "Disarm an alarm zone. A silent panic that is hidden (alarm.duress_visibility below full) ends only on a connection with a personal login; with an API token the zone is disarmed and the panic runs on, with the same answer.",
    "name": "alarm_panel.disarm",
    "args": {
     "zone_id": "string",
@@ -1703,7 +1715,7 @@
   },
   {
    "category": "alarm_panel",
-   "description": "Server-pushed: an alarm zone entered `triggered` and an incident was opened (or re-adopted after a restart / reconnect).",
+   "description": "Server-pushed: an incident was opened on an alarm zone (or re-adopted after a restart / reconnect), or a panic key joined a running hazard or panic incident. An intrusion runs beside a hazard or panic incident, so a zone that already shows `triggered` can report a second one. A silent panic is reported only under alarm.duress_visibility: full.",
    "kind": "broadcast",
    "name": "alarm.triggered",
    "topic": "alarm.panel",

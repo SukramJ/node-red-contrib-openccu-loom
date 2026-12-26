@@ -5,6 +5,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Tracks the daemon's API 21.19.0 (openccu-loom 0.124.0), up from 20.4.0.
+
+### Changed
+
+- **`SUPPORTED_API_MAJOR` raised 20 -> 21 and the vendored spec refreshed to
+  the v0.124.0 tag.** The server node no longer warns about a daemon from
+  0.115.0 on; it warns about an older one instead. API 21.0.0 changes the
+  report `/node/surface` of the Matter bridge, which no node of this package
+  reads. The WebSocket catalogue 3.0 drops `incidents.list`, `incidents.get`
+  and `incidents.clear`; a flow that sends one of them through the
+  `openccu-loom-ws-call` node gets an error. The incidents of the alarm nodes
+  are not affected.
+- **Install mode: the daemon refuses `start` for BidCos-Wired** with 422 from
+  0.124.0 on, and `status` no longer lists the interface. Use `search`.
+
 ## [0.13.1] - 2026-12-13
 
 ### Changed
